@@ -4,6 +4,8 @@ from import_utils import load_json_file
 
 
 _SUBTITLE_PATH_KEYS = [
+    "GALHMLJLDIN",  # 7.3
+    "PHOLGGFMEGI",  # 7.3
     "BFDDHOKGBOH",  # 7.2
     "OKIHBKFCDND",
     "AENCKCKHDFK",
@@ -35,6 +37,19 @@ _SUBTITLE_PATH_KEYS = [
 _LANG_SUFFIX_RE = re.compile(r"_(CHS|CHT|DE|EN|ES|FR|ID|IT|JP|KR|PT|RU|TH|TR|VI)$", re.IGNORECASE)
 
 
+def get_localization_id(entry: dict):
+    """Return the Localization row id; 7.3 publishes it under an obfuscated key."""
+    return entry.get("id", entry.get("LAJGDDBHHPP"))
+
+
+def get_document_localization_ids(entry: dict, default=None):
+    """Return the Localization ids owned by a DocumentExcelConfigData row."""
+    for key in ("BFJIJPBGAHO", "PLOJOMIPJGH", "questIDList"):
+        if key in entry:
+            return entry[key]
+    return default
+
+
 def _looks_like_subtitle_path(path: str) -> bool:
     normalized = str(path or "").replace("\\", "/")
     parts = [part for part in normalized.split("/") if part]
@@ -60,7 +75,7 @@ def load_document_loc_title_hash(data_path: str) -> dict:
     loc_id_to_title_hash = {}
     for entry in data:
         title_hash = entry.get("titleTextMapHash")
-        quest_id_list = entry.get("PLOJOMIPJGH", entry.get("questIDList", []))
+        quest_id_list = get_document_localization_ids(entry, [])
         for loc_id in quest_id_list:
             loc_id_to_title_hash[loc_id] = title_hash
     return loc_id_to_title_hash
@@ -99,7 +114,7 @@ def build_readable_filename_map(localization_entries: list[dict], loc_id_to_titl
         filename_to_info[os.path.splitext(normalized)[0]] = info
 
     for entry in localization_entries:
-        loc_id = entry.get("id")
+        loc_id = get_localization_id(entry)
         if not isinstance(loc_id, int) or not loc_id:
             continue
         # Some 7.0 readable files have a valid Localization id/path but no
@@ -128,7 +143,7 @@ def build_subtitle_filename_map(localization_entries: list[dict]) -> dict:
             continue
         if asset_type is None and not any(_looks_like_subtitle_path(path) for path in subtitle_paths):
             continue
-        subtitle_id = entry.get("id")
+        subtitle_id = get_localization_id(entry)
         for path in subtitle_paths:
             filename_no_ext = os.path.splitext(os.path.basename(path))[0]
             filename_to_info[filename_no_ext] = {"subtitleId": subtitle_id}

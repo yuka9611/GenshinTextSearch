@@ -198,6 +198,23 @@ def test_7_2_anecdote_fields_are_shared_and_require_identity():
         assert extract_anecdote_core_fields({"DEKFJBEENEP": 1253956347}, profile) is None
 
 
+def test_7_3_anecdote_and_hangout_fields():
+    from genshin_data_core.sources import extract_hangout_coop_quest_ids
+
+    row = {"GNLFNPFBMFG": 100001, "HMCHFNGJEOF": 11, "LPJLECHHHGF": 12,
+           "JLJKJGEPJFC": [510000101], "IOFLNIAOOBF": [9801, 1605], "ALEGCPGEHNA": 9}
+    for profile in (GTS_COMPAT, BWIKI_COMPAT):
+        fields = extract_anecdote_core_fields(row, profile)
+        assert (fields["quest_id"], fields["title_text_map_hash"], fields["desc_text_map_hash"]) == (100001, 11, 12)
+        assert (fields["story_quest_ids"], fields["legacy_group_ids"]) == ([510000101], [9801, 1605])
+    # FAGMODCPGJC lists save points rather than coop quests.
+    assert extract_hangout_coop_quest_ids({
+        "FAGMODCPGJC": {"190180103": {"id": 190180103}},
+        "IOGFIGKAIEF": {"1901801": {"id": 1901801, "AFKLIJKJAPM": 1901801}},
+    }) == [1901801]
+    assert extract_hangout_coop_quest_ids({"NPOJHKBJIDO": {"1901801": {"BLKKAMEMBBJ": 1901801}}}) == [1901801]
+
+
 def test_7_2_talk_preserves_roles_and_wins_over_old_schema():
     from genshin_data_core.talk import extract_talk_dialogue_payload_with_schema, normalize_talk_dialogue_rows
 

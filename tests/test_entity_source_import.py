@@ -1,5 +1,6 @@
 """Tests for entity source import helpers."""
 import os
+import json
 import sqlite3
 import sys
 
@@ -1694,6 +1695,67 @@ def test_7_2_hall_aliases_preserve_public_template_text():
 def test_7_2_hall_facility_style_ignores_other_numeric_field():
     assert entitySourceImport.get_hall_facility_style_id({"GIHBGKOICBD": 12, "AKGIGJGJJAK": 1}) == 12
     assert entitySourceImport.get_hall_facility_style_id({"AKGIGJGJJAK": 1}) is None
+
+
+def test_7_3_hall_and_body_type_aliases():
+    hall = {"NFPADKKBBEC": 1, "CIOKMIHOKIN": 2, "JENEADLCDEP": 3, "HLAJBBDKPCI": "BEYOND_HALL_PUBLIC"}
+    assert entitySourceImport.get_hall_style_id(hall) == 1
+    assert entitySourceImport.get_hall_name_text_hash(hall) == 2
+    assert entitySourceImport.get_hall_desc_text_hash(hall) == 3
+    assert entitySourceImport.is_public_hall(hall)
+    assert entitySourceImport.get_hall_facility_style_id({"KBPCKALBLNJ": 12, "DMEFAPONCIL": 1}) == 12
+    assert entitySourceImport.get_hall_facility_style_id({"DMEFAPONCIL": 1}) is None
+    assert entitySourceImport._gender_code(
+        entitySourceImport._get_body_types({"EDJJENDJJEB": ["BODY_GIRL"], "MHDOIOIPBLG": "Green"})
+    ) == 2
+
+
+def test_7_3_map_aliases_keep_field_roles():
+    # The unrelated obfuscated values sort first, so the generic fallback alone would misassign them.
+    area = {"id": 1, "areaNameTextMapHash": 20001, "AAAAAAAAAAA": 99999, "HKEHIAOLGCO": 20002}
+    assert [row[0] for row in entitySourceImport._iter_world_area_mappings([area])] == [20001, 20002]
+    layer = {"id": 101, "AAAAAAAAAAA": 99999, "KLBOCIDBMGM": 20004, "CDKCHANGMAK": 20003}
+    assert [row[0] for row in entitySourceImport._iter_map_layer_floor_mappings([layer])] == [20003, 20004]
+    tags = entitySourceImport._iter_map_tag_mappings(
+        [{"id": 7, "nameTextMapHash": 20005}], [{"id": 1, "JIIJAFMHPMA": 7, "HAIBDKNMJAL": 20006}]
+    )
+    assert [row[0] for row in tags] == [20005, 20006]
+    city = {"cityId": 1, "EADBOJNODHN": 20007, "PKPJDMJDLAI": 20008, "FBDHBMAJOOP": 20009}
+    assert [row[0] for row in entitySourceImport._iter_city_mappings([city])] == [20007, 20008, 20009]
+
+
+def test_7_3_tps_accessory_material_alias():
+    material = {"id": 5, "materialType": "MATERIAL_TPS_ACCESSORY", "nameTextMapHash": 1, "descTextMapHash": 2}
+    accessory = {"id": 9, "nameTextMapHash": 3, "descTextMapHash": 4}
+    iterate = entitySourceImport._iter_tps_weapon_accessory_mappings
+    assert {row[2] for row in iterate([dict(accessory, AHKKBDMFJCL=5)], [material])} == {5}
+    assert list(iterate([dict(accessory, KBHBFCFGCAH=5)], [material])) == []
+
+
+@pytest.mark.parametrize("container", ["declaredValueMap", "OFPECPJPCPA"])
+def test_gcg_readable_declared_values_support_defaults_and_hashed_file_names(container, tmp_path, monkeypatch):
+    folder = tmp_path / "BinOutput" / "GCG" / "Gcg_DeclaredValueSet"
+    folder.mkdir(parents=True)
+    (folder / "123456789012345678.json").write_text(json.dumps({"name": "Char_Skill_1", container: {
+        "1428448537": {"$type": "X", "value": 7},
+        "-2060930438": {"$type": "X", "value": 3},
+        "1428448538": {"$type": "X", "value": 8},
+        "476224977": {"$type": "Y", "type": "Element", "value": "GCG_ELEMENT_PYRO"},
+        "-1197212178": {"$type": "Z", "type": "EffectNum"},
+    }}), encoding="utf-8")
+    (folder / "Char_Skill_2.json").write_text(
+        json.dumps({"name": "Char_Skill_2", container: {"-2060930438": {"$type": "X"}}}), encoding="utf-8")
+    monkeypatch.setattr(entitySourceImport, "DATA_PATH", str(tmp_path))
+    monkeypatch.setattr(entitySourceImport, "_GCG_DECLARED_VALUE_CACHE", {})
+    entitySourceImport._gcg_declared_value_path_by_name.cache_clear()
+    try:
+        load = entitySourceImport._load_gcg_declared_values
+        assert load("Char_Skill_1") == {
+            "damage": {"AOJNMJNAEEO": 3}, "element": {"CAHOPGJMELB": "GCG_ELEMENT_PYRO"}}
+        assert load("Char_Skill_2") == {"damage": {"AOJNMJNAEEO": 0}}
+        assert load("missing") == {}
+    finally:
+        entitySourceImport._gcg_declared_value_path_by_name.cache_clear()
 
 
 def test_map_excel_sources_are_tracked_in_entity_diff_and_history():

@@ -241,3 +241,22 @@ def test_7_2_document_localization_ids_keep_titles(tmp_path):
         {"id": 100110, "titleTextMapHash": 272183383, "questIDList": [200001]},
     ]))
     assert load_document_loc_title_hash(str(tmp_path)) == {300008: 1210651911, 200001: 272183383}
+
+
+def test_7_3_localization_id_and_path_aliases(tmp_path):
+    import json
+    from localization_utils import (
+        build_readable_filename_map, build_subtitle_filename_map, load_document_loc_title_hash,
+    )
+    rows = [
+        {"LAJGDDBHHPP": 9, "unnamed54": 2, "GALHMLJLDIN": "Subtitle/CHS/Cs_a.srt",
+         "PHOLGGFMEGI": "Subtitle/CHS/Cs_b.srt"},
+        {"LAJGDDBHHPP": 10, "unnamed54": 2, "GALHMLJLDIN": "ART/UI/Readable/CHS/Poem3"},
+    ]
+    assert build_subtitle_filename_map(rows) == {"Cs_a": {"subtitleId": 9}, "Cs_b": {"subtitleId": 9}}
+    excel = tmp_path / "ExcelBinOutput"
+    excel.mkdir()
+    (excel / "DocumentExcelConfigData.json").write_text(
+        json.dumps([{"id": 1, "titleTextMapHash": 77, "BFJIJPBGAHO": [10]}]))
+    titles = load_document_loc_title_hash(str(tmp_path))
+    assert build_readable_filename_map(rows, titles)["Poem3"] == {"titleHash": 77, "readableId": 10}

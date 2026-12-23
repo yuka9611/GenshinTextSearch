@@ -112,21 +112,21 @@ def extract_anecdote_core_fields(
 ) -> Optional[dict[str, Any]]:
     if not isinstance(row, dict):
         return None
-    anecdote_id = extract_first_positive_int(row, "EPKOBMEGGPJ", "JJDBNNAJGAA", "IDEHFGDCPDL", "GIJOCHMAJCI", "GBDGFHNLDFF", "DBGCFNMLHAJ", "KKNGMIGLAOM")
+    anecdote_id = extract_first_positive_int(row, "GNLFNPFBMFG", "EPKOBMEGGPJ", "JJDBNNAJGAA", "IDEHFGDCPDL", "GIJOCHMAJCI", "GBDGFHNLDFF", "DBGCFNMLHAJ", "KKNGMIGLAOM")
     if anecdote_id is None:
         return None
-    title_keys = ["DEKFJBEENEP", "NLBLEOBAOAJ", "IBGEKMBPNNO", "EHGEFIODFHD", "PFMAHKBHBAB", "titleTextMapHash"]
-    desc_keys = ["MPDLGALMBIA", "MBPANALDEMH", "EBDFJDKDDFJ", "OBJANDCNDMA", "JKOECCLJMHB", "descTextMapHash"]
+    title_keys = ["HMCHFNGJEOF", "DEKFJBEENEP", "NLBLEOBAOAJ", "IBGEKMBPNNO", "EHGEFIODFHD", "PFMAHKBHBAB", "titleTextMapHash"]
+    desc_keys = ["LPJLECHHHGF", "MPDLGALMBIA", "MBPANALDEMH", "EBDFJDKDDFJ", "OBJANDCNDMA", "JKOECCLJMHB", "descTextMapHash"]
     if profile.anecdote_extended_aliases:
         title_keys[2:2] = ["PPANCKHJOGI", "EJMLGHMLPLD"]
         desc_keys[2:2] = ["AJKAHOPOBJB", "JKNBFACAMCF"]
     story_ids: list[int] = []
-    for key in ("ALMEKBFJDIM", "KOOFDCNNHGP", "MCGGPAGBGKO", "AEEMNELFAIO", "BBOMCGBIOFM", "LIIPHELCPKJ", "OPLIDDEJLDL"):
+    for key in ("JLJKJGEPJFC", "ALMEKBFJDIM", "KOOFDCNNHGP", "MCGGPAGBGKO", "AEEMNELFAIO", "BBOMCGBIOFM", "LIIPHELCPKJ", "OPLIDDEJLDL"):
         story_ids = _normalize_positive_ints(row.get(key))
         if story_ids:
             break
     legacy_ids: list[int] = []
-    for key in ("GFNPFMJFEGA", "MOLOLDDIDGH", "BHAGNOEMPHL", "HCFJCJFMPDC", "NNHDNJEGOPG"):
+    for key in ("IOFLNIAOOBF", "GFNPFMJFEGA", "MOLOLDDIDGH", "BHAGNOEMPHL", "HCFJCJFMPDC", "NNHDNJEGOPG"):
         legacy_ids = _normalize_positive_ints(row.get(key))
         if legacy_ids:
             break
@@ -156,13 +156,14 @@ def extract_hangout_coop_quest_ids(coop_obj: Any) -> list[int]:
     seen: set[int] = set()
     if not isinstance(coop_obj, dict):
         return result
-    root = coop_obj.get("NPOJHKBJIDO")
+    # 7.3 renamed the coop quest map; its rows carry a readable "id".
+    root = coop_obj.get("IOGFIGKAIEF", coop_obj.get("NPOJHKBJIDO"))
     if not isinstance(root, dict):
         return result
     for raw_key, value in root.items():
         candidates = [raw_key]
         if isinstance(value, dict):
-            candidates.append(value.get("BLKKAMEMBBJ"))
+            candidates.append(value.get("id", value.get("BLKKAMEMBBJ")))
         for candidate in candidates:
             try:
                 coop_id = int(candidate)

@@ -9,6 +9,7 @@ from typing import Any, TypedDict
 
 from import_utils import load_json_file
 from lang_constants import LANG_CODE_MAP
+from localization_utils import get_document_localization_ids, get_localization_id
 
 
 READABLE_META_CATEGORY_CODES = (
@@ -119,7 +120,7 @@ def _build_lookup(data_path: str) -> _ReadableMetaLookup:
 
     readable_localization_ids: set[int] = set()
     for row in _load_rows(data_path, "LocalizationExcelConfigData.json"):
-        loc_id = row.get("id")
+        loc_id = get_localization_id(row)
         if not isinstance(loc_id, int) or not loc_id:
             continue
         if any(isinstance(value, str) and "Readable" in value for value in row.values()):
@@ -135,7 +136,7 @@ def _build_lookup(data_path: str) -> _ReadableMetaLookup:
             continue
 
         readable_ids: list[int] = []
-        quest_id_list = row.get("PLOJOMIPJGH", row.get("questIDList"))
+        quest_id_list = get_document_localization_ids(row)
         if isinstance(quest_id_list, list):
             for loc_id in quest_id_list:
                 if not isinstance(loc_id, int) or loc_id not in readable_localization_ids:

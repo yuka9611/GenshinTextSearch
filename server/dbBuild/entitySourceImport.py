@@ -1,3 +1,5 @@
+import functools
+import glob
 import json
 import hashlib
 import os
@@ -905,16 +907,58 @@ def _normalize_declared_key(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
 
 
+# 7.2 and 7.3 names of the readable ``type``/``value`` container.
+_GCG_DECLARED_VALUE_MAP_KEYS = ("OFPECPJPCPA", "declaredValueMap")
+_GCG_PLAIN_DAMAGE_KEY = "-2060930438"
+
+
+def _collect_gcg_readable_declared_values(values: dict[str, Any], result: dict[str, dict[str, Any]]):
+    """Normalize 7.2+ declared values, which omit enum and numeric defaults.
+
+    A row without ``type`` is the default ``Damage`` (7.2 names its ``$type``
+    ``GCGDeclaredValueDamage``) and a missing damage value is zero.
+    """
+    for map_key, entry in values.items():
+        if not isinstance(entry, dict):
+            continue
+        value = entry.get("value")
+        name = entry.get("type")
+        if name is None:
+            if str(map_key) != _GCG_PLAIN_DAMAGE_KEY and "damage" in result:
+                continue
+            name = "Damage"
+            value = 0 if value is None else value
+        if value is None:
+            continue
+        field = "CAHOPGJMELB" if isinstance(value, str) else "AOJNMJNAEEO"
+        result[_normalize_declared_key(name)] = {field: value}
+
+
 def _collect_gcg_declared_values(obj: Any, result: dict[str, dict[str, Any]]):
     if isinstance(obj, dict):
         name = obj.get("MEGMIMEDODJ")
         if isinstance(name, str) and name:
             result[_normalize_declared_key(name)] = obj
+        for key in _GCG_DECLARED_VALUE_MAP_KEYS:
+            if isinstance(obj.get(key), dict):
+                _collect_gcg_readable_declared_values(obj[key], result)
         for value in obj.values():
             _collect_gcg_declared_values(value, result)
     elif isinstance(obj, list):
         for value in obj:
             _collect_gcg_declared_values(value, result)
+
+
+@functools.lru_cache(maxsize=1)
+def _gcg_declared_value_path_by_name() -> dict[str, str]:
+    """Locate declared-value files published under a hashed file name."""
+    result: dict[str, str] = {}
+    for path in glob.glob(os.path.join(DATA_PATH, "BinOutput", "GCG", "Gcg_DeclaredValueSet", "*.json")):
+        data = load_json_file(path, default={})
+        name = data.get("name") if isinstance(data, dict) else None
+        if isinstance(name, str) and name:
+            result.setdefault(name, path)
+    return result
 
 
 def _load_gcg_declared_values(skill_json: str | None) -> dict[str, dict[str, Any]]:
@@ -927,6 +971,8 @@ def _load_gcg_declared_values(skill_json: str | None) -> dict[str, dict[str, Any
         return _GCG_DECLARED_VALUE_CACHE[key]
     path = os.path.join(DATA_PATH, "BinOutput", "GCG", "Gcg_DeclaredValueSet", f"{key}.json")
     if not os.path.isfile(path):
+        path = _gcg_declared_value_path_by_name().get(key, "")
+    if not path:
         _GCG_DECLARED_VALUE_CACHE[key] = {}
         return {}
     data = load_json_file(path, default={})
@@ -1231,6 +1277,7 @@ def _gender_code(body_types: Any) -> int:
 
 def _get_body_types(row: dict[str, Any]) -> Any:
     for key in (
+        "EDJJENDJJEB",  # 7.3 BeyondCostume and BeyondCostumeSuit
         "GDLFCMAJHME",  # 7.2 BeyondCostume and BeyondCostumeSuit
         "JKOKOGCFAKF",  # 7.1 BeyondCostume and BeyondCostumeSuit
         "GOCCLKKDFNM",  # 7.0 BeyondCostume and BeyondCostumeSuit
@@ -1504,7 +1551,7 @@ def _iter_tps_weapon_accessory_mappings(
         if (material_id := _as_nonzero_int(material.get("id"))) is not None
     }
     for row in rows:
-        material_id = _as_nonzero_int(row.get("PGBPCKKBEFL") or row.get("KOHCBGDKMPG") or row.get("MFJCLHGDLBP"))
+        material_id = _as_nonzero_int(row.get("AHKKBDMFJCL") or row.get("PGBPCKKBEFL") or row.get("KOHCBGDKMPG") or row.get("MFJCLHGDLBP"))
         if material_id is None:
             continue
         material = material_by_id.get(material_id)
@@ -1682,7 +1729,7 @@ def _stable_map_manual_entity_id(key: str, *, offset: int = 1, span: int = 900_0
 
 
 def _iter_world_area_mappings(rows: list[dict[str, Any]]):
-    alt_aliases = ("OOCGHJKMLAJ", "GEBLJONICEL", "ENDJIAGANPH", "CHHHPLMAABB")
+    alt_aliases = ("HKEHIAOLGCO", "OOCGHJKMLAJ", "GEBLJONICEL", "ENDJIAGANPH", "CHHHPLMAABB")
     for row in rows:
         area_id = _extract_first_int(row, "id", "ID", "Id")
         title_hash = _extract_first_int(row, "areaNameTextMapHash", "AreaNameTextMapHash")
@@ -1712,8 +1759,8 @@ def _iter_map_tag_mappings(tag_rows: list[dict[str, Any]], cross_scene_rows: lis
             tag_ids.add(tag_id)
 
     cross_desc_by_tag_id: dict[int, int] = {}
-    tag_id_aliases = ("BEFAEFHLNFI", "PMPIEKJHLKM", "BOJFBILMMKA", "ENFBGPMPALA")
-    desc_aliases = ("IMPBCOAAPBJ", "MAJLOFMPNLD", "FIMEFPCAEMB", "FIKLPBFHENK")
+    tag_id_aliases = ("JIIJAFMHPMA", "BEFAEFHLNFI", "PMPIEKJHLKM", "BOJFBILMMKA", "ENFBGPMPALA")
+    desc_aliases = ("HAIBDKNMJAL", "IMPBCOAAPBJ", "MAJLOFMPNLD", "FIMEFPCAEMB", "FIKLPBFHENK")
     for row in cross_scene_rows:
         map_tag_id = _extract_first_int(row, *tag_id_aliases)
         if map_tag_id is None:
@@ -1751,8 +1798,8 @@ def _iter_map_tag_mappings(tag_rows: list[dict[str, Any]], cross_scene_rows: lis
 
 
 def _iter_map_layer_floor_mappings(rows: list[dict[str, Any]]):
-    primary_aliases = ("CAMMHAFAMLA", "KGGGIELJAEE", "AKCPHEFJCOO", "ILOCEKGKKAN", "GBFCGEKBBKC")
-    secondary_aliases = ("CHMMFNIHJHG", "BGNMBLPLPCO", "GNIAPKFLFBD", "AGDNCFLNIPF", "OCHNBEBHGMB")
+    primary_aliases = ("CDKCHANGMAK", "CAMMHAFAMLA", "KGGGIELJAEE", "AKCPHEFJCOO", "ILOCEKGKKAN", "GBFCGEKBBKC")
+    secondary_aliases = ("KLBOCIDBMGM", "CHMMFNIHJHG", "BGNMBLPLPCO", "GNIAPKFLFBD", "AGDNCFLNIPF", "OCHNBEBHGMB")
     for row in rows:
         floor_id = _extract_first_int(row, "id", "Id", "ID")
         if floor_id is None:
@@ -1793,6 +1840,7 @@ def _iter_city_mappings(rows: list[dict[str, Any]]):
             row,
             "cityNameTextMapHash",
             "CityNameTextMapHash",
+            "EADBOJNODHN",
             "CCOHMABLMMK",
             "KILFEDNMHFL",
             "HMCCGNFEKDA",
@@ -1801,6 +1849,7 @@ def _iter_city_mappings(rows: list[dict[str, Any]]):
             row,
             "cityGoddnessNameTextMapHash",
             "CityGoddnessNameTextMapHash",
+            "PKPJDMJDLAI",
             "KBHJDHJBDLB",
             "OMGGIDBJBCG",
             "NPJLEAAGPDD",
@@ -1809,6 +1858,7 @@ def _iter_city_mappings(rows: list[dict[str, Any]]):
             row,
             "cityGoddnessDescTextMapHash",
             "CityGoddnessDescTextMapHash",
+            "FBDHBMAJOOP",
             "CEBILCKGEDP",
             "OOJFANJDMFG",
             "JHMMPPKGNGA",

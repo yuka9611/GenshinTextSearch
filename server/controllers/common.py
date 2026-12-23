@@ -762,7 +762,7 @@ def _load_entity_readable_lookup() -> _EntityReadableLookup:
 
     readable_localization_ids: set[int] = set()
     for row in _load_rows("LocalizationExcelConfigData.json"):
-        loc_id = row.get("id")
+        loc_id = row.get("id", row.get("LAJGDDBHHPP"))
         if not isinstance(loc_id, int) or not loc_id:
             continue
         if any(isinstance(value, str) and "Readable" in value for value in row.values()):
@@ -780,7 +780,7 @@ def _load_entity_readable_lookup() -> _EntityReadableLookup:
             continue
         title_hash = row.get("titleTextMapHash")
         readable_ids: list[int] = []
-        for loc_id in row.get("questIDList", []):
+        for loc_id in row.get("BFJIJPBGAHO", row.get("PLOJOMIPJGH", row.get("questIDList", []))):
             if not isinstance(loc_id, int) or loc_id not in readable_localization_ids:
                 continue
             readable_ids.append(loc_id)
