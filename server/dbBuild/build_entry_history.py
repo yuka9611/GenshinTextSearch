@@ -4,8 +4,9 @@ Run from the repository root with ``python server/dbBuild/build_entry_history.py
 The game-data checkout and the application database are read-only inputs. The
 index is built beside ``server/data.db`` and atomically replaces its predecessor
 after every snapshot has been processed successfully. An exact snapshot/commit
-match reuses the existing index; changed or revised history is rebuilt from
-scratch.
+match reuses the existing index. When only later versions were added, or the
+newest version moved to another commit, a copy of the index is extended; any
+other difference rebuilds it from scratch.
 
 Work in progress lives in ``.<output name>.partial.tmp`` beside the output and
 is committed after each version. Running the same command again after an
@@ -23,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -134,6 +136,8 @@ CREATE TABLE entry_history_changed_text (
     PRIMARY KEY(lang, text_hash)
 ) WITHOUT ROWID;
 """
+# Rows as they were before the newest version, so a hotfix can redo that version.
+UNDO_TABLES = {"entry_history": "entry_history_undo", "entry_history_latest": "entry_history_latest_undo"}
 
 
 def _compact(value: Any) -> str:
@@ -566,6 +570,25 @@ class EntryHistoryBuilder:
         self.db.commit()
         self.completed_snapshots = completed
         self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+
+    def _record_undo(self, version: str) -> None:
+        """Keep the previous form of each row that this version touches."""
+        _drop_undo(self.db)
+        for table, undo in UNDO_TABLES.items():
+            columns = _columns(self.db, table)
+            self.db.execute(f"CREATE TABLE {undo} AS SELECT rowid AS row_id, * FROM {table} WHERE 0")
+            self.db.execute(f"CREATE UNIQUE INDEX {undo}_row ON {undo}(row_id)")
+            # An outer upsert overrides "INSERT OR IGNORE" inside a trigger.
+            for name, event, row in (
+                ("insert", "AFTER INSERT", f"new.rowid,{','.join('NULL' for _ in columns)}"),
+                ("update", "BEFORE UPDATE", f"old.rowid,{','.join(f'old.{column}' for column in columns)}"),
+            ):
+                self.db.execute(
+                    f"CREATE TRIGGER {undo}_{name} {event} ON {table} BEGIN "
+                    f"INSERT INTO {undo} SELECT {row} "
+                    f"WHERE NOT EXISTS (SELECT 1 FROM {undo} WHERE row_id={row.split(',')[0]}); END"
+                )
+        self.db.execute("INSERT INTO entry_history_meta(key,value) VALUES ('undo_version',?)", (version,))
 
     def _load_languages(self) -> list[int]:
         with closing(sqlite3.connect(self.database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
@@ -1573,7 +1596,12 @@ class EntryHistoryBuilder:
                 self.current_commit = commit
                 print(f"Indexing {tag} ({commit[:8]}) {position}/{len(pairs)}", flush=True)
                 changes = _path_changes(self.repo, previous, commit)
+                if position == len(pairs):
+                    self.db.execute("BEGIN IMMEDIATE")
+                    self._record_undo(tag)
                 self._compare_pair(previous, commit, changes)
+                if position == len(pairs):
+                    _drop_undo_triggers(self.db)
                 self._avatar_names.clear()
                 self._trees.clear()
                 self._save_checkpoint(identity, position)
@@ -1594,6 +1622,9 @@ class EntryHistoryBuilder:
             "languages": _compact(self.languages),
             "coverage_gaps": _compact(sorted(set(self.coverage_gaps))),
         }
+        undo_version = self.db.execute("SELECT value FROM entry_history_meta WHERE key='undo_version'").fetchone()
+        if undo_version:
+            metadata["undo_version"] = undo_version[0]
         self.db.execute("BEGIN IMMEDIATE")
         self.db.execute("DROP TABLE entry_history_changed_text")
         self.db.execute("DELETE FROM entry_history_meta")
@@ -1711,7 +1742,7 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="atomically replaced sidecar index path",
     )
     parser.add_argument("--target-commit", help="must match app_meta.db_current_commit")
-    parser.add_argument("--restart", action="store_true", help="discard an unfinished build instead of resuming it")
+    parser.add_argument("--restart", action="store_true", help="rebuild from scratch instead of resuming or extending")
     return parser
 
 
@@ -1741,8 +1772,85 @@ def _partial_is_resumable(partial: Path, identity: dict[str, Any]) -> bool:
 
 
 def _discard_partial(partial: Path) -> None:
-    for suffix in ("", "-wal", "-shm", "-journal"):
+    for suffix in ("", "-wal", "-shm", "-journal", "-seed", "-seed-journal"):
         partial.with_name(partial.name + suffix).unlink(missing_ok=True)
+
+
+def _columns(db: sqlite3.Connection, table: str) -> list[str]:
+    return [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
+
+
+def _drop_undo_triggers(db: sqlite3.Connection) -> None:
+    for undo in UNDO_TABLES.values():
+        for name in ("insert", "update"):
+            db.execute(f"DROP TRIGGER IF EXISTS {undo}_{name}")
+
+
+def _drop_undo(db: sqlite3.Connection) -> None:
+    _drop_undo_triggers(db)
+    for undo in UNDO_TABLES.values():
+        db.execute(f"DROP TABLE IF EXISTS {undo}")
+    db.execute("DELETE FROM entry_history_meta WHERE key='undo_version'")
+
+
+def _kept_snapshots(metadata: dict[str, str], identity: dict[str, Any]) -> int:
+    """Count the leading snapshots of a finished index that the new build can keep."""
+    if (
+        metadata.get("schema_version") != identity["schema_version"]
+        or metadata.get("builder_version") != identity["builder_version"]
+        or json.loads(metadata.get("languages", "[]")) != identity["languages"]
+    ):
+        return 0
+    covered = [[row["tag"], row["commit"]] for row in json.loads(metadata.get("covered_snapshots", "[]"))]
+    kept = 0
+    for old, new in zip(covered, identity["snapshots"]):
+        if old != new:
+            break
+        kept += 1
+    if kept == len(covered):
+        return kept
+    newest_only = kept == len(covered) - 1 and metadata.get("undo_version") == covered[-1][0]
+    return kept if newest_only else 0
+
+
+def _seed_from_index(output: Path, partial: Path, identity: dict[str, Any]) -> int:
+    """Turn a copy of the finished index into a checkpoint; return the versions kept."""
+    if not output.is_file():
+        return 0
+    seed = partial.with_name(partial.name + "-seed")
+    try:
+        with closing(sqlite3.connect(output.as_uri() + "?mode=ro", uri=True)) as db:
+            kept = _kept_snapshots(dict(db.execute("SELECT key,value FROM entry_history_meta")), identity)
+        if not kept:
+            return 0
+        shutil.copyfile(output, seed)
+        with closing(sqlite3.connect(seed)) as db:
+            if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                return 0
+            metadata = dict(db.execute("SELECT key,value FROM entry_history_meta"))
+            db.execute("BEGIN IMMEDIATE")
+            if kept < len(json.loads(metadata["covered_snapshots"])):
+                for table, undo in UNDO_TABLES.items():
+                    columns = ",".join(_columns(db, table))
+                    db.execute(f"DELETE FROM {table} WHERE rowid IN (SELECT row_id FROM {undo})")
+                    db.execute(f"INSERT INTO {table}(rowid,{columns}) SELECT row_id,{columns} FROM {undo} "
+                               "WHERE kind IS NOT NULL")
+            _drop_undo(db)
+            db.execute(DDL[DDL.index("CREATE TABLE entry_history_changed_text"):])
+            versions = {tag for tag, _commit in identity["snapshots"][:kept]}
+            gaps = [gap for gap in json.loads(metadata.get("coverage_gaps", "[]")) if gap.split(":", 1)[0] in versions]
+            db.execute("DELETE FROM entry_history_meta")
+            db.execute("INSERT INTO entry_history_meta(key,value) VALUES ('checkpoint',?)", (_compact(
+                {"identity": identity, "completed": kept - 1, "coverage_gaps": gaps}
+            ),))
+            db.commit()
+        os.replace(seed, partial)
+        return kept
+    except (sqlite3.DatabaseError, ValueError, KeyError, TypeError) as error:
+        print(f"Cannot extend {output}, rebuilding from scratch: {error}", file=sys.stderr, flush=True)
+        return 0
+    finally:
+        seed.unlink(missing_ok=True)
 
 
 def _reusable_index_counts(
@@ -1811,8 +1919,9 @@ def main(argv: list[str] | None = None) -> int:
 
     output.parent.mkdir(parents=True, exist_ok=True)
     partial = output.with_name(f".{output.name}.partial.tmp")
+    identity = _build_identity(target_commit, snapshots, languages)
     if partial.exists():
-        resumable = _partial_is_resumable(partial, _build_identity(target_commit, snapshots, languages))
+        resumable = _partial_is_resumable(partial, identity)
         finished = not resumable and _reusable_index_counts(partial, target_commit, snapshots, languages) is not None
         if args.restart or not (resumable or finished):
             print(f"Discarding unfinished build: {partial}", flush=True)
@@ -1820,6 +1929,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         finished = False
         _discard_partial(partial)
+    if not args.restart and not partial.exists():
+        kept = _seed_from_index(output, partial, identity)
+        if kept:
+            print(f"Extending the existing index after {snapshots[kept - 1][0]}", flush=True)
     try:
         if not finished or not partial.exists():
             builder = EntryHistoryBuilder(repo, target_commit, database, partial, snapshots)

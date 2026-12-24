@@ -86,6 +86,7 @@ def test_builder_projects_only_diff_candidates_and_reuses_main_versions(tmp_path
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")} == {
             "entry_history", "entry_history_latest", "entry_history_meta",
+            "entry_history_undo", "entry_history_latest_undo",
         }
         events = {(kind, key): (event, raw) for kind, key, event, raw in db.execute(
             "SELECT kind,entry_key,event_type,state_json FROM entry_history"
@@ -278,6 +279,41 @@ def test_failed_build_keeps_only_matching_checkpoints(resumable_build, tmp_path,
     interrupt()
     assert build_entry_history.main([*arguments(output), "--restart"]) == 0
     assert "Indexing 1.1" in capsys.readouterr().out
+
+
+def test_finished_index_is_extended_to_the_same_result_as_a_full_build(resumable_build, tmp_path, monkeypatch, capsys):
+    arguments, snapshots = resumable_build
+    database = tmp_path / "main.db"
+    textmap = "TextMap/TextMapCHS.json"
+    repo = tmp_path / "source"
+    # 201 changes its hash in the newest version and 102 returns there, so undoing
+    # that version has to restore moved keys as well as earlier removals.
+    older = [*snapshots[:3], ("1.3", _snapshot(repo, "1.3 early", {textmap: {"201": "三", "102": "回来", "103": "丙"}}))]
+    hotfix = [*snapshots[:3], ("1.3", _snapshot(repo, "1.3 hotfix", {textmap: {"101": "五", "103": "丁"}}))]
+    later = [*hotfix, ("1.4", _snapshot(repo, "1.4", {textmap: {"101": "五", "102": "暂离", "103": "戊"}}))]
+
+    def build(target, output, *options):
+        monkeypatch.setattr(build_entry_history, "_version_snapshots", lambda *_: target)
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("UPDATE app_meta SET v=?", (target[-1][1],))
+            db.commit()
+        capsys.readouterr()
+        assert build_entry_history.main([*arguments(output), *options]) == 0
+        return capsys.readouterr().out
+
+    output = tmp_path / "history.db"
+    build(snapshots[:3], output)
+    for step, (target, first) in enumerate(((older, "1.3"), (hotfix, "1.3"), (later, "1.4"))):
+        printed = build(target, output)
+        assert "Extending" in printed and printed.count("Indexing") == 1 and f"Indexing {first}" in printed
+        full = tmp_path / f"full{step}.db"
+        assert "Indexing 1.1" in build(target, full)
+        assert _index_rows(output) == _index_rows(full)
+    assert not list(tmp_path.glob(".history.db*"))
+
+    # Changes further back, and explicit restarts, cannot reuse the index.
+    assert "Extending" not in build([*snapshots[:2], *later[3:]], output)
+    assert "Extending" not in build(later, output, "--restart")
 
 
 def test_dead_git_reader_is_not_reported_as_a_missing_file(tmp_path):
