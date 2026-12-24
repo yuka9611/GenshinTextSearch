@@ -33,6 +33,10 @@ const isLoading = ref(false)
 const searchSummary = ref('')
 
 const mainCategories = ref({})
+// Keep the full mapping for replays of searches saved with the legacy category.
+const visibleMainCategories = computed(() =>
+  Object.entries(mainCategories.value).filter(([code]) => code !== '4'),
+)
 const subCategories = ref({})
 const subCategoryGroups = ref({})
 const uncategorizedSubCategory = ref({ value: '0', label: '其他' })
@@ -281,7 +285,8 @@ const { restoringHistory } = useSearchHistoryReplay({
           <span class="filterLabel">大分类</span>
           <el-select v-model="selectedMainCategory" placeholder="全部大分类" clearable>
             <el-option label="全部大分类" value="" />
-            <el-option v-for="(label, code) in mainCategories" :key="`cat-${code}`" :label="label" :value="code" />
+            <template #label="{ label, value }">{{ mainCategories[value] || label }}</template>
+            <el-option v-for="[code, label] in visibleMainCategories" :key="`cat-${code}`" :label="label" :value="code" />
           </el-select>
         </div>
 
