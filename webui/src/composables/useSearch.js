@@ -64,8 +64,12 @@ const useSearch = () => {
   const sourceTypeFilterLast = ref('')
   const createdVersionFilter = ref('')
   const updatedVersionFilter = ref('')
+  const entryStatusFilter = ref('current')
+  const removedVersionFilter = ref('')
   const createdVersionLast = ref('')
   const updatedVersionLast = ref('')
+  const entryStatusLast = ref('current')
+  const removedVersionLast = ref('')
   const searchSummary = ref('')
   const pageSize = ref(20)
   const currentPage = ref(1)
@@ -104,6 +108,8 @@ const useSearch = () => {
             sourceType: sourceTypeFilterLast.value,
             createdVersion: createdVersionLast.value,
             updatedVersion: updatedVersionLast.value,
+            entryStatus: entryStatusLast.value,
+            removedVersion: removedVersionLast.value,
           }
         : {
             keyword: keyword.value,
@@ -113,6 +119,8 @@ const useSearch = () => {
             sourceType: sourceTypeFilter.value,
             createdVersion: createdVersionFilter.value,
             updatedVersion: updatedVersionFilter.value,
+            entryStatus: entryStatusFilter.value,
+            removedVersion: removedVersionFilter.value,
           }
 
       console.log('搜索参数:', params);
@@ -126,7 +134,11 @@ const useSearch = () => {
         params.createdVersion,
         params.updatedVersion,
         params.sourceType,
-        { signal: controller.signal },
+        {
+          signal: controller.signal,
+          entryStatus: params.entryStatus,
+          removedVersion: params.removedVersion,
+        },
       )).json
       if (requestId !== activeRequestId) return
 
@@ -150,6 +162,8 @@ const useSearch = () => {
       sourceTypeFilterLast.value = params.sourceType || ''
       createdVersionLast.value = params.createdVersion || ''
       updatedVersionLast.value = params.updatedVersion || ''
+      entryStatusLast.value = params.entryStatus || 'current'
+      removedVersionLast.value = params.removedVersion || ''
 
       if (total > 0) {
         const filterParts = []
@@ -189,7 +203,7 @@ const useSearch = () => {
   const goToPage = async (page) => {
     const hasVoiceFilter = voiceFilterLast.value && voiceFilterLast.value !== 'all'
     const hasSourceTypeFilter = Boolean(sourceTypeFilterLast.value && sourceTypeFilterLast.value.trim())
-    if (!keywordLast.value && !speakerLast.value && !createdVersionLast.value && !updatedVersionLast.value && !hasVoiceFilter && !hasSourceTypeFilter) {
+    if (!keywordLast.value && !speakerLast.value && !createdVersionLast.value && !updatedVersionLast.value && !hasVoiceFilter && !hasSourceTypeFilter && entryStatusLast.value === 'current' && !removedVersionLast.value) {
       return
     }
     const safePage = Math.min(Math.max(1, page), totalPages.value)
@@ -206,6 +220,8 @@ const useSearch = () => {
     sourceTypeFilter,
     createdVersionFilter,
     updatedVersionFilter,
+    entryStatusFilter,
+    removedVersionFilter,
     versionOptions,
     createdVersionOptions,
     updatedVersionOptions,

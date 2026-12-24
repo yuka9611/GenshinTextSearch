@@ -17,6 +17,7 @@ const SEARCH_ENDPOINTS = Object.freeze({
   '/api/keywordQuery': 'text',
   '/api/nameSearch': 'name',
   '/api/npcDialogueSearch': 'npc_dialogue',
+  '/api/npcDialogues': 'npc_dialogue',
   '/api/avatarVoiceSearch': 'voice',
   '/api/avatarStorySearch': 'story',
   '/api/catalogSearch': 'catalog',
@@ -156,13 +157,14 @@ const extractKeyword = (searchType, payload) => {
   if (searchType === 'voice' || searchType === 'story') {
     return String(payload.titleKeyword || '').trim()
   }
-  return String(payload.keyword || '').trim()
+  return String(payload.keyword || (searchType === 'npc_dialogue' ? payload.npcName : '') || '').trim()
 }
 
 const extractResultCount = (searchType, responseData) => {
   const body = responseData?.data || responseData || {}
   if (Number.isFinite(Number(body.total))) return Number(body.total)
   const contents = body.contents || {}
+  if (Array.isArray(contents.groups)) return Number(contents.totalGroups || contents.groups.length)
   if (searchType === 'name') {
     return (contents.quests || []).length + (contents.readables || []).length
   }
@@ -178,12 +180,16 @@ const extractResultCount = (searchType, responseData) => {
 
 const cleanFilters = (payload = {}) => {
   const excluded = new Set(['keyword', 'titleKeyword', 'page', 'pageSize', 'displayPreferences', 'avatarIds'])
+  const statusFields = new Set(['entryStatus', 'npcEntryStatus'])
   return Object.fromEntries(
     Object.entries(payload).filter(([key, value]) => {
       if (excluded.has(key)) return false
-      if (value === '' || value === null || value === undefined || value === 'all') return false
+      if (value === '' || value === null || value === undefined || (value === 'all' && !statusFields.has(key))) return false
       return !(Array.isArray(value) && value.length === 0)
-    }),
+    }).map(([key, value]) => [
+      key,
+      key === 'npcIds' && Array.isArray(value) ? value.join(',') : value,
+    ]),
   )
 }
 

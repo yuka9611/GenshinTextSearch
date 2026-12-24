@@ -2,6 +2,7 @@
 import global from "@/global/global.js";
 import PlayVoiceButton from "@/components/PlayVoiceButton.vue";
 import StylizedText from "@/components/StylizedText.vue";
+import EntryHistoryButton from "@/components/EntryHistoryButton.vue";
 import { computed } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
@@ -30,7 +31,7 @@ const onVoicePlay = (voiceUrl) => {
 };
 
 const canOpenDetail = () => {
-    if (props.translateObj.disableDetail) return false;
+    if (props.translateObj.disableDetail || props.translateObj.entryStatus === "removed") return false;
     const sourceType = String(primarySource.value?.sourceType || "").trim();
     if (sourceType === "voice" || sourceType === "story") return false;
     return Boolean(
@@ -382,12 +383,28 @@ const showUpdatedVersionTag = () => {
                 {{ UI_TEXT.updated }} {{ formatVersion(props.translateObj.updatedVersion, props.translateObj.updatedVersionRaw) }}
             </span>
         </div>
+        <div v-if="props.translateObj.entryHistoryId" class="historyActions">
+            <EntryHistoryButton
+                :entryHistoryId="props.translateObj.entryHistoryId"
+                :langCode="props.searchLang"
+                :entryStatus="props.translateObj.entryStatus"
+                :removedVersion="props.translateObj.removedVersion"
+            />
+        </div>
     </div>
 </template>
 
 <style scoped>
 .translate {
     padding: 12px 0 12px 8px;
+}
+
+.historyActions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 8px;
 }
 
 .translate + .translate {

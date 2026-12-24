@@ -12,6 +12,7 @@
 6. 图鉴搜索：支持按主分类、子分类、版本和关键词搜索实体条目，并查看关联文本。
 7. 设置页：可查看已导入文本语言、已检测到的语音包，选择游戏资源目录，并调整默认搜索语言、结果语言、来源语言和旅行者显示模式。
 8. 用户同步：访客可在浏览器保存检索偏好与搜索记录；配置 Supabase Auth 后可通过 GitHub / Google 登录并跨设备同步，数据库使用 RLS 按用户隔离。
+9. 条目历史：构建历史索引后，可在各检索入口查看逐版本的内容变化，搜索已移除的条目并按移除版本筛选。搜索默认只显示现存条目。
 
 ## 项目结构
 
@@ -161,6 +162,25 @@ python DBBuild.py --diff-update
 ```shell
 cd server/dbBuild
 python DBBuild.py --quest-only
+```
+
+### 构建条目历史索引
+
+在仓库根目录运行以下命令。构建器按 `server/data.db` 记录的数据提交读取本地 AnimeGameData 的 Git 历史，生成 `server/entry_history.db`。部署时将索引放在对应主库旁，或用 `GTS_ENTRY_HISTORY_DB` 指定运行时索引路径。
+
+```shell
+./.venv/bin/python server/dbBuild/build_entry_history.py
+```
+
+构建器以相邻版本的 Git diff 选取候选条目，再按需读取相关正文、译文和字段。创建版本及最后更新版本直接读取主库中已有的版本信息。构建完成后清除临时辅助数据，索引保留变更与移除历史、这些条目的检索数据及覆盖信息。数据更新后重新运行命令。页面在索引和主库的数据提交一致时启用历史详情及移除筛选。
+
+全量构建耗时较长，每完成一个版本保存一次断点。中断后重新运行同一命令，会从下一个未完成的版本继续；未完成的文件是输出目录下的 `.entry_history.db.partial.tmp`。主库的数据提交、语言或构建器版本变化时自动从头构建，也可用 `--restart` 放弃断点。
+
+内置磁盘空间不足时，可以把索引和临时文件放到其他磁盘，并让后端使用同一路径：
+
+```shell
+export GTS_ENTRY_HISTORY_DB=/Volumes/磁盘名/entry_history.db
+./.venv/bin/python server/dbBuild/build_entry_history.py
 ```
 
 ### 生成原神核心剧情 RAG 旁路索引

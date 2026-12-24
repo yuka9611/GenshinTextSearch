@@ -9,6 +9,8 @@ import useLanguage from '@/composables/useLanguage'
 import useVersion from '@/composables/useVersion'
 import useSearchCommon from '@/composables/useSearchCommon'
 import ActiveFilterTags from '@/components/ActiveFilterTags.vue'
+import EntryHistoryControls from '@/components/EntryHistoryControls.vue'
+import EntryHistoryButton from '@/components/EntryHistoryButton.vue'
 import formatText from '@/utils/formatText'
 import { READABLE_CATEGORY_OPTIONS, getReadableCategoryLabel } from '@/utils/readableCategory'
 import useDisplayPreferenceRefresh from '@/composables/useDisplayPreferenceRefresh'
@@ -50,6 +52,8 @@ const uiText = {
 const mode = ref('quest')
 const questSourceTypeFilter = ref('')
 const readableCategoryFilter = ref('')
+const entryStatusFilter = ref('current')
+const removedVersionFilter = ref('')
 const speakerKeyword = ref('')
 const questSourceTypeOptions = [
   { value: '', label: '全部' },
@@ -130,11 +134,13 @@ const hasModeSpecificFilters = () => {
       keywordText ||
       createdText ||
       updatedText ||
+      entryStatusFilter.value !== 'current' ||
+      removedVersionFilter.value ||
       questSourceTypeFilter.value.trim() ||
       speakerKeyword.value.trim()
     )
   }
-  return Boolean(keywordText || createdText || updatedText || readableCategoryFilter.value.trim())
+  return Boolean(keywordText || createdText || updatedText || readableCategoryFilter.value.trim() || entryStatusFilter.value !== 'current' || removedVersionFilter.value)
 }
 
 const updateSearchSummary = () => {
@@ -187,6 +193,9 @@ const onSearchClicked = async () => {
     getActiveQuestSourceType(),
     getActiveSpeakerKeyword(),
     getActiveReadableCategory(),
+    entryStatusFilter.value,
+    removedVersionFilter.value,
+    mode.value,
   )).json
   const contents = ans.contents
   keywordLast.value = keyword.value
@@ -261,6 +270,12 @@ const activeFilters = computed(() => {
   if (updatedVersionFilter.value) {
     filters.push({ key: 'updatedVersion', label: `更新版本: ${updatedVersionFilter.value}` })
   }
+  if (entryStatusFilter.value !== 'current') {
+    filters.push({ key: 'entryStatus', label: entryStatusFilter.value === 'removed' ? '仅已移除' : '全部条目' })
+  }
+  if (removedVersionFilter.value) {
+    filters.push({ key: 'removedVersion', label: `移除版本: ${removedVersionFilter.value}` })
+  }
   return filters
 })
 
@@ -271,6 +286,11 @@ const clearFilter = (key) => {
     readableCategory: () => { readableCategoryFilter.value = '' },
     createdVersion: () => { createdVersionFilter.value = '' },
     updatedVersion: () => { updatedVersionFilter.value = '' },
+    entryStatus: () => {
+      entryStatusFilter.value = 'current'
+      removedVersionFilter.value = ''
+    },
+    removedVersion: () => { removedVersionFilter.value = '' },
   }
   map[key]?.()
   onSearchClicked()
@@ -282,6 +302,8 @@ const clearAllFilters = () => {
   readableCategoryFilter.value = ''
   createdVersionFilter.value = ''
   updatedVersionFilter.value = ''
+  entryStatusFilter.value = 'current'
+  removedVersionFilter.value = ''
   onSearchClicked()
 }
 
@@ -292,12 +314,14 @@ const { restoringHistory } = useSearchHistoryReplay({
     const { filters } = replay
     if (replay.language !== null) selectedInputLanguage.value = replay.language
     keyword.value = replay.keyword
-    mode.value = filters.readableCategory ? 'readable' : 'quest'
+    mode.value = filters.nameMode || (filters.readableCategory ? 'readable' : 'quest')
     questSourceTypeFilter.value = filters.questSourceType || ''
     readableCategoryFilter.value = filters.readableCategory || ''
     speakerKeyword.value = filters.speakerKeyword || ''
     createdVersionFilter.value = filters.createdVersion || ''
     updatedVersionFilter.value = filters.updatedVersion || ''
+    entryStatusFilter.value = filters.entryStatus || 'current'
+    removedVersionFilter.value = filters.removedVersion || ''
   },
   search: onSearchClicked,
 })
@@ -343,6 +367,11 @@ const { restoringHistory } = useSearchHistoryReplay({
             <el-option v-for="version in createdVersionOptions" :key="`created-${version}`" :label="version" :value="version" />
           </el-select>
         </div>
+        <EntryHistoryControls
+          v-model="entryStatusFilter"
+          v-model:removedVersion="removedVersionFilter"
+          @change="onSearchClicked"
+        />
         <div class="filterItem">
           <span class="filterLabel">{{ uiText.updatedVersion }}</span>
           <el-select v-model="updatedVersionFilter" :placeholder="uiText.updatedVersion" clearable filterable>
@@ -401,7 +430,13 @@ const { restoringHistory } = useSearchHistoryReplay({
               <span class="versionTag created">✦ {{ uiText.created }}: {{ displayVersion(quest, 'created') }}</span>
               <span v-if="showUpdatedVersionTag(quest)" class="versionTag updated">↻ {{ uiText.updated }}: {{ displayVersion(quest, 'updated') }}</span>
             </div>
-            <el-button size="small" type="primary" @click="gotoQuest(quest.questId)">{{ uiText.viewDetails }}</el-button>
+            <el-button v-if="quest.entryStatus !== 'removed'" size="small" type="primary" @click="gotoQuest(quest.questId)">{{ uiText.viewDetails }}</el-button>
+            <EntryHistoryButton
+              :entryHistoryId="quest.entryHistoryId"
+              :langCode="selectedInputLanguage"
+              :entryStatus="quest.entryStatus"
+              :removedVersion="quest.removedVersion"
+            />
           </el-card>
         </template>
 
@@ -425,7 +460,13 @@ const { restoringHistory } = useSearchHistoryReplay({
               <span class="versionTag created">✦ {{ uiText.created }}: {{ displayVersion(readable, 'created') }}</span>
               <span v-if="showUpdatedVersionTag(readable)" class="versionTag updated">↻ {{ uiText.updated }}: {{ displayVersion(readable, 'updated') }}</span>
             </div>
-            <el-button size="small" type="primary" @click="gotoReadable(readable)">{{ uiText.viewDetails }}</el-button>
+            <el-button v-if="readable.entryStatus !== 'removed'" size="small" type="primary" @click="gotoReadable(readable)">{{ uiText.viewDetails }}</el-button>
+            <EntryHistoryButton
+              :entryHistoryId="readable.entryHistoryId"
+              :langCode="selectedInputLanguage"
+              :entryStatus="readable.entryStatus"
+              :removedVersion="readable.removedVersion"
+            />
           </el-card>
         </template>
       </div>

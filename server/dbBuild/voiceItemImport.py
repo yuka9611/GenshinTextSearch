@@ -106,7 +106,7 @@ def loadAvatars():
     _print_summary("voice avatar switch unresolved", unresolved_switch_names)
 
 
-def getAvatarIdFromVoiceItemAvatarName(avatarNameFromVoiceItem: str):
+def getAvatarIdFromVoiceItemAvatarName(avatarNameFromVoiceItem: str, mappings: dict[str, int] | None = None):
     rawName = avatarNameFromVoiceItem.lower()
     if rawName.startswith("switch_gcg") or rawName.startswith("gcg"):
         return 0
@@ -121,6 +121,8 @@ def getAvatarIdFromVoiceItemAvatarName(avatarNameFromVoiceItem: str):
     if rawName in rawNameTranslate:
         rawName = rawNameTranslate[rawName]
 
+    if mappings is not None:
+        return mappings.get(rawName, 0)
     if rawName in avatarMappings:
         return avatarMappings[rawName]
 

@@ -9,6 +9,7 @@ import useLanguage from '@/composables/useLanguage'
 import useVersion from '@/composables/useVersion'
 import useSearchCommon from '@/composables/useSearchCommon'
 import ActiveFilterTags from '@/components/ActiveFilterTags.vue'
+import EntryHistoryControls from '@/components/EntryHistoryControls.vue'
 import formatText from '@/utils/formatText'
 import useDisplayPreferenceRefresh from '@/composables/useDisplayPreferenceRefresh'
 import useSearchHistoryReplay from '@/composables/useSearchHistoryReplay'
@@ -66,6 +67,8 @@ const {
 } = useSearchCommon()
 
 const storySummary = ref('')
+const entryStatusFilter = ref('current')
+const removedVersionFilter = ref('')
 const loadingStories = ref(false)
 const textFilter = ref('')
 const globalSearchKeyword = ref('')
@@ -135,6 +138,8 @@ const onSearchClicked = async () => {
   const createdKeyword = createdVersionFilter.value.trim()
   const updatedKeyword = updatedVersionFilter.value.trim()
   const hasGlobalFilter = titleKeyword || createdKeyword || updatedKeyword
+    || entryStatusFilter.value !== 'current'
+    || removedVersionFilter.value
 
   if (!avatarKeyword && !hasGlobalFilter) {
     searchSummary.value = uiText.emptyInput
@@ -180,6 +185,9 @@ const onSearchClicked = async () => {
       updatedVersionFilter.value,
       selectedInputLanguage.value,
       matchedAvatarIds === null ? undefined : [...matchedAvatarIds],
+      entryStatusFilter.value,
+      removedVersionFilter.value,
+      avatarKeyword,
     )).json
     const contents = ans.contents || {}
     const scopedStories = filterEntriesByMatchedAvatarIds(contents.stories || [], matchedAvatarIds)
@@ -219,7 +227,15 @@ const onAvatarClicked = async (avatar) => {
   loadingStories.value = true
 
   try {
-    const ans = (await api.getAvatarStories(avatarId, selectedInputLanguage.value)).json
+    const response = await api.getAvatarStories(
+      avatarId,
+      selectedInputLanguage.value,
+      entryStatusFilter.value,
+      removedVersionFilter.value,
+      createdVersionFilter.value,
+      updatedVersionFilter.value,
+    )
+    const ans = response.json
     const contents = ans.contents || {}
     setAvatarEntries(avatar, contents.stories || [])
     storySummary.value = ''
@@ -265,6 +281,12 @@ const activeFilters = computed(() => {
   if (updatedVersionFilter.value) {
     filters.push({ key: 'updatedVersion', label: `更新版本: ${updatedVersionFilter.value}` })
   }
+  if (entryStatusFilter.value !== 'current') {
+    filters.push({ key: 'entryStatus', label: entryStatusFilter.value === 'removed' ? '仅已移除' : '全部条目' })
+  }
+  if (removedVersionFilter.value) {
+    filters.push({ key: 'removedVersion', label: `移除版本: ${removedVersionFilter.value}` })
+  }
   return filters
 })
 
@@ -273,6 +295,11 @@ const clearFilter = (key) => {
     text: () => { textFilter.value = '' },
     createdVersion: () => { createdVersionFilter.value = '' },
     updatedVersion: () => { updatedVersionFilter.value = '' },
+    entryStatus: () => {
+      entryStatusFilter.value = 'current'
+      removedVersionFilter.value = ''
+    },
+    removedVersion: () => { removedVersionFilter.value = '' },
   }
   map[key]?.()
   onSearchClicked()
@@ -282,6 +309,8 @@ const clearAllFilters = () => {
   textFilter.value = ''
   createdVersionFilter.value = ''
   updatedVersionFilter.value = ''
+  entryStatusFilter.value = 'current'
+  removedVersionFilter.value = ''
   onSearchClicked()
 }
 
@@ -291,10 +320,12 @@ const { restoringHistory } = useSearchHistoryReplay({
   restore: (replay) => {
     const { filters } = replay
     if (replay.language !== null) selectedInputLanguage.value = replay.language
-    keyword.value = ''
+    keyword.value = filters.avatarKeyword || ''
     textFilter.value = replay.keyword
     createdVersionFilter.value = filters.createdVersion || ''
     updatedVersionFilter.value = filters.updatedVersion || ''
+    entryStatusFilter.value = filters.entryStatus || 'current'
+    removedVersionFilter.value = filters.removedVersion || ''
   },
   search: onSearchClicked,
 })
@@ -327,6 +358,11 @@ const { restoringHistory } = useSearchHistoryReplay({
             <el-option v-for="version in createdVersionOptions" :key="`created-${version}`" :label="version" :value="version" />
           </el-select>
         </div>
+        <EntryHistoryControls
+          v-model="entryStatusFilter"
+          v-model:removedVersion="removedVersionFilter"
+          @change="onSearchClicked"
+        />
         <div class="filterItem">
           <span class="filterLabel">{{ uiText.updatedVersion }}</span>
           <el-select v-model="updatedVersionFilter" :placeholder="uiText.updatedVersion" clearable filterable>

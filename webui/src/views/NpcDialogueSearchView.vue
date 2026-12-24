@@ -4,6 +4,8 @@ import { useRouter } from 'vue-router'
 import api from '@/api/keywordQuery'
 import SearchBar from '@/components/SearchBar.vue'
 import ActiveFilterTags from '@/components/ActiveFilterTags.vue'
+import EntryHistoryControls from '@/components/EntryHistoryControls.vue'
+import EntryHistoryButton from '@/components/EntryHistoryButton.vue'
 import useLanguage from '@/composables/useLanguage'
 import useVersion from '@/composables/useVersion'
 import useDisplayPreferenceRefresh from '@/composables/useDisplayPreferenceRefresh'
@@ -55,8 +57,13 @@ const {
 const npcKeyword = ref('')
 const npcCreatedVersionFilter = ref('')
 const npcUpdatedVersionFilter = ref('')
+const npcEntryStatusFilter = ref('current')
+const npcRemovedVersionFilter = ref('')
 const dialogueCreatedVersionFilter = ref('')
 const dialogueUpdatedVersionFilter = ref('')
+const dialogueEntryStatusFilter = ref('current')
+const dialogueRemovedVersionFilter = ref('')
+const pendingDialogueReplay = ref(null)
 const npcSummary = ref('')
 const dialogueSummary = ref('')
 const npcResults = ref([])
@@ -100,11 +107,11 @@ const clearDialogueState = () => {
   dialogueLoaded.value = false
 }
 
-watch([npcKeyword, npcCreatedVersionFilter, npcUpdatedVersionFilter], () => {
+watch([npcKeyword, npcCreatedVersionFilter, npcUpdatedVersionFilter, npcEntryStatusFilter, npcRemovedVersionFilter], () => {
   if (!restoringHistory.value) clearDialogueState()
 })
 
-watch([dialogueCreatedVersionFilter, dialogueUpdatedVersionFilter], async () => {
+watch([dialogueCreatedVersionFilter, dialogueUpdatedVersionFilter, dialogueEntryStatusFilter, dialogueRemovedVersionFilter], async () => {
   if (!selectedNpc.value) return
   dialoguePage.value = 1
   await loadDialogueGroups(1)
@@ -119,7 +126,8 @@ const onNpcSearchClicked = async () => {
   const hasKeyword = npcKeyword.value.trim() !== ''
   const hasCreated = npcCreatedVersionFilter.value.trim() !== ''
   const hasUpdated = npcUpdatedVersionFilter.value.trim() !== ''
-  if (!hasKeyword && !hasCreated && !hasUpdated) {
+  const hasStatus = npcEntryStatusFilter.value !== 'current' || Boolean(npcRemovedVersionFilter.value)
+  if (!hasKeyword && !hasCreated && !hasUpdated && !hasStatus) {
     npcSummary.value = uiText.emptyNpcInput
     npcResults.value = []
     npcSearched.value = true
@@ -136,10 +144,21 @@ const onNpcSearchClicked = async () => {
       selectedInputLanguage.value,
       npcCreatedVersionFilter.value,
       npcUpdatedVersionFilter.value,
+      npcEntryStatusFilter.value,
+      npcRemovedVersionFilter.value,
     )).json
     const contents = ans.contents || {}
     npcResults.value = contents.npcs || []
     npcSummary.value = ''
+    if (pendingDialogueReplay.value) {
+      const replayNpcIds = new Set(pendingDialogueReplay.value.npcIds.map(Number))
+      const replayNpc = npcResults.value.find((npc) => (npc.npcIds || []).some((id) => replayNpcIds.has(Number(id))))
+      pendingDialogueReplay.value = null
+      if (replayNpc) {
+        selectedNpc.value = replayNpc
+        await loadDialogueGroups(1)
+      }
+    }
   } catch (error) {
     console.error('npc dialogue search failed:', error)
     npcResults.value = []
@@ -160,6 +179,11 @@ const loadDialogueGroups = async (page = 1) => {
       dialogueUpdatedVersionFilter.value,
       page,
       dialoguePageSize.value,
+      dialogueEntryStatusFilter.value,
+      dialogueRemovedVersionFilter.value,
+      selectedNpc.value.name || '',
+      npcEntryStatusFilter.value,
+      npcRemovedVersionFilter.value,
     )).json
     const contents = ans.contents || {}
     dialogueGroups.value = contents.groups || []
@@ -196,13 +220,19 @@ useDisplayPreferenceRefresh(
   () => npcSearched.value && Boolean(
     npcKeyword.value.trim() ||
     npcCreatedVersionFilter.value.trim() ||
-    npcUpdatedVersionFilter.value.trim()
+    npcUpdatedVersionFilter.value.trim() ||
+    npcEntryStatusFilter.value !== 'current' ||
+    Boolean(npcRemovedVersionFilter.value)
   ),
 )
 
 const onNpcClicked = async (npc) => {
   selectedNpc.value = npc
   dialoguePage.value = 1
+  if (npc.entryStatus === 'removed' && dialogueEntryStatusFilter.value === 'current') {
+    dialogueEntryStatusFilter.value = 'removed'
+    return
+  }
   await loadDialogueGroups(1)
 }
 
@@ -243,6 +273,12 @@ const npcActiveFilters = computed(() => {
   if (npcUpdatedVersionFilter.value) {
     filters.push({ key: 'npcUpdatedVersion', label: `NPC更新版本: ${npcUpdatedVersionFilter.value}` })
   }
+  if (npcEntryStatusFilter.value !== 'current') {
+    filters.push({ key: 'npcEntryStatus', label: npcEntryStatusFilter.value === 'removed' ? '仅已移除 NPC' : '全部 NPC' })
+  }
+  if (npcRemovedVersionFilter.value) {
+    filters.push({ key: 'npcRemovedVersion', label: `NPC 移除版本: ${npcRemovedVersionFilter.value}` })
+  }
   return filters
 })
 
@@ -250,13 +286,24 @@ const clearNpcFilter = (key) => {
   const map = {
     npcCreatedVersion: () => { npcCreatedVersionFilter.value = '' },
     npcUpdatedVersion: () => { npcUpdatedVersionFilter.value = '' },
+    npcEntryStatus: () => {
+      npcEntryStatusFilter.value = 'current'
+      npcRemovedVersionFilter.value = ''
+    },
+    npcRemovedVersion: () => { npcRemovedVersionFilter.value = '' },
   }
-  map[key]?.()
+  const clear = map[key]
+  if (!clear) return
+  clear()
+  onNpcSearchClicked()
 }
 
 const clearAllNpcFilters = () => {
   npcCreatedVersionFilter.value = ''
   npcUpdatedVersionFilter.value = ''
+  npcEntryStatusFilter.value = 'current'
+  npcRemovedVersionFilter.value = ''
+  onNpcSearchClicked()
 }
 
 const dialogueActiveFilters = computed(() => {
@@ -267,6 +314,12 @@ const dialogueActiveFilters = computed(() => {
   if (dialogueUpdatedVersionFilter.value) {
     filters.push({ key: 'dialogueUpdatedVersion', label: `对话更新版本: ${dialogueUpdatedVersionFilter.value}` })
   }
+  if (dialogueEntryStatusFilter.value !== 'current') {
+    filters.push({ key: 'dialogueEntryStatus', label: dialogueEntryStatusFilter.value === 'removed' ? '仅已移除对话' : '全部对话' })
+  }
+  if (dialogueRemovedVersionFilter.value) {
+    filters.push({ key: 'dialogueRemovedVersion', label: `对话移除版本: ${dialogueRemovedVersionFilter.value}` })
+  }
   return filters
 })
 
@@ -274,6 +327,11 @@ const clearDialogueFilter = (key) => {
   const map = {
     dialogueCreatedVersion: () => { dialogueCreatedVersionFilter.value = '' },
     dialogueUpdatedVersion: () => { dialogueUpdatedVersionFilter.value = '' },
+    dialogueEntryStatus: () => {
+      dialogueEntryStatusFilter.value = 'current'
+      dialogueRemovedVersionFilter.value = ''
+    },
+    dialogueRemovedVersion: () => { dialogueRemovedVersionFilter.value = '' },
   }
   map[key]?.()
 }
@@ -281,6 +339,8 @@ const clearDialogueFilter = (key) => {
 const clearAllDialogueFilters = () => {
   dialogueCreatedVersionFilter.value = ''
   dialogueUpdatedVersionFilter.value = ''
+  dialogueEntryStatusFilter.value = 'current'
+  dialogueRemovedVersionFilter.value = ''
 }
 
 const { restoringHistory } = useSearchHistoryReplay({
@@ -292,8 +352,16 @@ const { restoringHistory } = useSearchHistoryReplay({
     npcKeyword.value = replay.keyword
     npcCreatedVersionFilter.value = filters.npcCreatedVersion || ''
     npcUpdatedVersionFilter.value = filters.npcUpdatedVersion || ''
-    dialogueCreatedVersionFilter.value = ''
-    dialogueUpdatedVersionFilter.value = ''
+    const isDialogueSearch = Boolean(filters.npcIds)
+    npcEntryStatusFilter.value = (isDialogueSearch ? filters.npcEntryStatus : filters.entryStatus) || 'current'
+    npcRemovedVersionFilter.value = (isDialogueSearch ? filters.npcRemovedVersion : filters.removedVersion) || ''
+    dialogueCreatedVersionFilter.value = filters.dialogueCreatedVersion || ''
+    dialogueUpdatedVersionFilter.value = filters.dialogueUpdatedVersion || ''
+    dialogueEntryStatusFilter.value = (isDialogueSearch ? filters.entryStatus : filters.dialogueEntryStatus) || 'current'
+    dialogueRemovedVersionFilter.value = (isDialogueSearch ? filters.removedVersion : filters.dialogueRemovedVersion) || ''
+    pendingDialogueReplay.value = isDialogueSearch ? {
+      npcIds: String(filters.npcIds).split(',').map(Number).filter(Number.isFinite),
+    } : null
     clearDialogueState()
   },
   search: onNpcSearchClicked,
@@ -332,6 +400,11 @@ const { restoringHistory } = useSearchHistoryReplay({
             <el-option v-for="version in updatedVersionOptions" :key="`npc-updated-${version}`" :label="version" :value="version" />
           </el-select>
         </div>
+        <EntryHistoryControls
+          v-model="npcEntryStatusFilter"
+          v-model:removedVersion="npcRemovedVersionFilter"
+          @change="onNpcSearchClicked"
+        />
       </div>
 
       <ActiveFilterTags
@@ -359,6 +432,12 @@ const { restoringHistory } = useSearchHistoryReplay({
             <span v-if="showUpdatedVersionTag(npc)" class="versionTag updated">↻ {{ uiText.updated }}: {{ resolveVersionValue(npc, 'updated') }}</span>
           </div>
           <el-button size="small" type="primary" @click="onNpcClicked(npc)">{{ uiText.viewDialogues }}</el-button>
+          <EntryHistoryButton
+            :entryHistoryId="npc.entryHistoryId"
+            :langCode="selectedInputLanguage"
+            :entryStatus="npc.entryStatus"
+            :removedVersion="npc.removedVersion"
+          />
         </el-card>
       </div>
     </div>
@@ -380,6 +459,10 @@ const { restoringHistory } = useSearchHistoryReplay({
             <el-option v-for="version in updatedVersionOptions" :key="`dialogue-updated-${version}`" :label="version" :value="version" />
           </el-select>
         </div>
+        <EntryHistoryControls
+          v-model="dialogueEntryStatusFilter"
+          v-model:removedVersion="dialogueRemovedVersionFilter"
+        />
       </div>
 
       <ActiveFilterTags
@@ -405,7 +488,13 @@ const { restoringHistory } = useSearchHistoryReplay({
             <span class="versionTag created">✦ {{ uiText.created }}: {{ resolveVersionValue(group, 'created') }}</span>
             <span v-if="showUpdatedVersionTag(group)" class="versionTag updated">↻ {{ uiText.updated }}: {{ resolveVersionValue(group, 'updated') }}</span>
           </div>
-          <el-button size="small" type="primary" @click="gotoDialogueDetail(group)">{{ uiText.viewDetails }}</el-button>
+          <el-button v-if="group.entryStatus !== 'removed'" size="small" type="primary" @click="gotoDialogueDetail(group)">{{ uiText.viewDetails }}</el-button>
+          <EntryHistoryButton
+            :entryHistoryId="group.entryHistoryId"
+            :langCode="selectedInputLanguage"
+            :entryStatus="group.entryStatus"
+            :removedVersion="group.removedVersion"
+          />
         </el-card>
       </div>
 

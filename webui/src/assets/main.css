@@ -388,6 +388,10 @@ i.centerIcon{
     width: 100%;
 }
 
+.filterBar:has(.entryHistoryControls) {
+    align-items: start;
+}
+
 .filterItem {
     display: flex;
     flex-direction: column;

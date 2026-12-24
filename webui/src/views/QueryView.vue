@@ -66,6 +66,11 @@
                     :updatedVersionOptions="updatedVersionOptions"
                     @search="handleSearch"
                 />
+                <EntryHistoryControls
+                    v-model="entryStatusFilter"
+                    v-model:removedVersion="removedVersionFilter"
+                    @change="handleSearch"
+                />
             </div>
 
             <ActiveFilterTags
@@ -146,6 +151,7 @@ import AudioPlayer from '@liripeng/vue-audio-player'
 import SearchBar from '@/components/SearchBar.vue'
 import VersionFilter from '@/components/VersionFilter.vue'
 import ActiveFilterTags from '@/components/ActiveFilterTags.vue'
+import EntryHistoryControls from '@/components/EntryHistoryControls.vue'
 import useSearch from '@/composables/useSearch'
 import useAudioPlayer from '@/composables/useAudioPlayer'
 import useDisplayPreferenceRefresh from '@/composables/useDisplayPreferenceRefresh'
@@ -163,6 +169,8 @@ const {
   sourceTypeFilter,
   createdVersionFilter,
   updatedVersionFilter,
+  entryStatusFilter,
+  removedVersionFilter,
   versionOptions,
   createdVersionOptions,
   updatedVersionOptions,
@@ -211,6 +219,12 @@ const activeFilters = computed(() => {
   if (updatedVersionFilter.value) {
     filters.push({ key: 'updatedVersion', label: `更新版本: ${updatedVersionFilter.value}` })
   }
+  if (entryStatusFilter.value !== 'current') {
+    filters.push({ key: 'entryStatus', label: entryStatusFilter.value === 'removed' ? '仅已移除' : '全部条目' })
+  }
+  if (removedVersionFilter.value) {
+    filters.push({ key: 'removedVersion', label: `移除版本: ${removedVersionFilter.value}` })
+  }
   return filters
 })
 
@@ -229,6 +243,11 @@ const clearFilter = (key) => {
     source: () => { sourceTypeFilter.value = '' },
     createdVersion: () => { createdVersionFilter.value = '' },
     updatedVersion: () => { updatedVersionFilter.value = '' },
+    entryStatus: () => {
+      entryStatusFilter.value = 'current'
+      removedVersionFilter.value = ''
+    },
+    removedVersion: () => { removedVersionFilter.value = '' },
   }
   map[key]?.()
   handleSearch()
@@ -240,6 +259,8 @@ const clearAllFilters = () => {
   sourceTypeFilter.value = ''
   createdVersionFilter.value = ''
   updatedVersionFilter.value = ''
+  entryStatusFilter.value = 'current'
+  removedVersionFilter.value = ''
   handleSearch()
 }
 
@@ -260,6 +281,8 @@ const { restoringHistory } = useSearchHistoryReplay({
     sourceTypeFilter.value = filters.sourceType || ''
     createdVersionFilter.value = filters.createdVersion || ''
     updatedVersionFilter.value = filters.updatedVersion || ''
+    entryStatusFilter.value = filters.entryStatus || 'current'
+    removedVersionFilter.value = filters.removedVersion || ''
   },
   search: handleSearch,
 })

@@ -147,12 +147,20 @@ const FILTER_LABELS = Object.freeze({
   sourceType: '来源', createdVersion: '创建版本', updatedVersion: '更新版本',
   questSourceType: '任务类别', speakerKeyword: '出场角色', readableCategory: '阅读物类别',
   npcCreatedVersion: 'NPC 创建版本', npcUpdatedVersion: 'NPC 更新版本',
+  npcEntryStatus: 'NPC 状态', npcRemovedVersion: 'NPC 移除版本',
+  dialogueCreatedVersion: '对话创建版本', dialogueUpdatedVersion: '对话更新版本',
+  entryStatus: '条目状态', removedVersion: '移除版本', nameMode: '搜索类型',
+  npcIds: 'NPC ID', avatarKeyword: '角色名',
   sourceTypeCode: '主分类', subCategory: '子分类',
 })
+const ENTRY_STATUS_LABELS = Object.freeze({ current: '现存条目', removed: '仅已移除', all: '全部条目' })
+const NAME_MODE_LABELS = Object.freeze({ quest: '任务', readable: '阅读物' })
 
 const formatFilters = (filters = {}) => {
   const text = Object.entries(filters || {}).map(([key, value]) => {
-    const display = Array.isArray(value) ? value.join('、') : String(value)
+    const labels = key === 'entryStatus' || key === 'npcEntryStatus' ? ENTRY_STATUS_LABELS :
+      key === 'nameMode' ? NAME_MODE_LABELS : null
+    const display = Array.isArray(value) ? value.join('、') : (labels?.[value] || String(value))
     return `${FILTER_LABELS[key] || key}: ${display}`
   }).join('；')
   return text || '无额外筛选'

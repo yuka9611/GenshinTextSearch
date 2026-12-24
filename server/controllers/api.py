@@ -20,6 +20,7 @@ from utils.browser_session import (
 )
 from utils.helpers import getLangFromRequest, normalizeSearchTerm, getLanguageName
 from utils.cache import search_cache
+import entry_history
 
 _controllers_module = None
 _database_helper_module = None
@@ -135,6 +136,63 @@ def _reset_request_display_preferences(_error):
 
         config.reset_request_display_preferences(token)
         del g.gts_display_preferences_token
+    history = g.pop("gts_entry_history", None)
+    if history is not None:
+        history.close()
+
+
+def _history_index():
+    if "gts_entry_history" not in g:
+        g.gts_entry_history = entry_history.open_index()
+    return g.gts_entry_history
+
+
+def _entry_history_unavailable(selection, history):
+    if selection.include_removed and history is None:
+        return jsonify({"data": None, "code": 503, "msg": "条目历史暂不可用"}), 503
+    return None
+
+
+def _entry_history_lang(lang):
+    if lang:
+        return int(lang)
+    import config
+
+    return config.getSourceLanguage()
+
+
+def _search_handler(controller, history):
+    # With an index, punctuation fallback is decided for the combined scope.
+    return getattr(controller, "__wrapped__", controller) if history else controller
+
+
+@api_bp.route("/api/entryHistoryMeta", methods=["GET"])
+def entryHistoryMeta():
+    history = _history_index()
+    return jsonify({"data": history.info() if history else entry_history.UNAVAILABLE, "code": 200, "msg": "ok"})
+
+
+@api_bp.route("/api/entryHistory", methods=["POST"])
+def entryHistory():
+    history = _history_index()
+    if history is None:
+        return jsonify({"data": None, "code": 503, "msg": "条目历史暂不可用"}), 503
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"data": None, "code": 400, "msg": "需要条目标识"}), 400
+    history_id = payload.get("entryHistoryId")
+    try:
+        if not isinstance(history_id, str) or not history_id or len(history_id) > 2048:
+            raise ValueError
+        lang = int(payload.get("langCode") or 0)
+        page = max(1, min(100000, int(payload.get("page") or 1)))
+        size = max(1, min(100, int(payload.get("pageSize") or 20)))
+    except (TypeError, ValueError):
+        return jsonify({"data": None, "code": 400, "msg": "无效的历史详情参数"}), 400
+    result = history.detail(history_id, lang, page, size)
+    if result is None:
+        return jsonify({"data": None, "code": 404, "msg": "未找到条目历史"}), 404
+    return jsonify({"data": result, "code": 200, "msg": "ok"})
 
 
 def _get_browser_client_id() -> str:
@@ -590,6 +648,11 @@ def getAvailableVersionFilters():
 def keywordQuery():
     import time
 
+    selection = entry_history.Selection.from_payload(request.json)
+    history = _history_index()
+    unavailable = _entry_history_unavailable(selection, history)
+    if unavailable:
+        return unavailable
     langCode = int(request.json["langCode"])
     keyword: str = request.json["keyword"]
     speaker = request.json.get("speaker")
@@ -618,7 +681,7 @@ def keywordQuery():
     has_updated = updatedVersion and str(updatedVersion).strip() != ""
     has_source_type = sourceType and str(sourceType).strip() != ""
     has_voice_filter = voiceFilter in ("with", "without")
-    if not has_keyword and not has_speaker and not has_created and not has_updated and not has_source_type and not has_voice_filter:
+    if not (has_keyword or has_speaker or has_created or has_updated or has_source_type or has_voice_filter or selection.include_removed):
         return jsonify({
             "data": {
                 "contents": [],
@@ -632,16 +695,17 @@ def keywordQuery():
         })
 
     start = time.time()
-    contents, total = _get_controllers().getTranslateObj( # type: ignore
-        keyword,
-        langCode,
-        speaker,
-        page=page,
-        page_size=pageSize,
-        voice_filter=voiceFilter,
-        created_version=createdVersion,
-        updated_version=updatedVersion,
-        source_type=sourceType,
+    controllers = _get_controllers()
+    search = _search_handler(controllers.getTranslateObj, history)
+    payload = dict(request.json, voiceFilter=voiceFilter)
+    if history and sourceType:
+        payload["sourceType"] = controllers._normalize_source_type_filter(sourceType)
+    contents, total = entry_history.search_page(
+        history, selection, "text", ("textmap", "readable", "subtitle"), langCode, keyword, payload, page, pageSize,
+        lambda term: search(
+            term, langCode, speaker, page=page, page_size=pageSize, voice_filter=voiceFilter,
+            created_version=createdVersion, updated_version=updatedVersion, source_type=sourceType,
+        ),
     )
     end = time.time()
 
@@ -831,6 +895,11 @@ def getSubtitleContext():
 def nameSearch():
     import time
 
+    selection = entry_history.Selection.from_payload(request.json)
+    history = _history_index()
+    unavailable = _entry_history_unavailable(selection, history)
+    if unavailable:
+        return unavailable
     langCode = int(request.json["langCode"])
     keyword: str = request.json.get("keyword", "")
     createdVersion = request.json.get("createdVersion")
@@ -845,7 +914,7 @@ def nameSearch():
     has_source_type = questSourceType and str(questSourceType).strip() != ""
     has_speaker = speakerKeyword and str(speakerKeyword).strip() != ""
     has_readable_category = readableCategory and str(readableCategory).strip() != ""
-    if not has_keyword and not has_created and not has_updated and not has_source_type and not has_speaker and not has_readable_category:
+    if not (has_keyword or has_created or has_updated or has_source_type or has_speaker or has_readable_category or selection.include_removed):
         return jsonify({
             "data": {
                 "contents": {
@@ -859,15 +928,22 @@ def nameSearch():
         })
 
     start = time.time()
-    contents = _get_controllers().searchNameEntries( # type: ignore
-        keyword,
-        langCode,
-        created_version=createdVersion,
-        updated_version=updatedVersion,
-        quest_source_type=questSourceType,
-        speaker_keyword=speakerKeyword,
-        readable_category=readableCategory,
+    search = _search_handler(_get_controllers().searchNameEntries, history)
+    scopes = {"quests": "quest", "readables": "readable"}
+    mode = request.json.get("nameMode")
+    if history:
+        if mode == "quest" or (not mode and (has_source_type or has_speaker)):
+            scopes = {"quests": "quest"}
+        elif mode == "readable" or (not mode and has_readable_category):
+            scopes = {"readables": "readable"}
+    contents = entry_history.search_lists(
+        history, selection, langCode, keyword, request.json, scopes,
+        lambda term: search(
+            term, langCode, created_version=createdVersion, updated_version=updatedVersion,
+            quest_source_type=questSourceType, speaker_keyword=speakerKeyword, readable_category=readableCategory,
+        ),
     )
+    contents = {"quests": [], "readables": [], **contents}
     end = time.time()
 
     return jsonify({
@@ -883,6 +959,11 @@ def nameSearch():
 def npcDialogueSearch():
     import time
 
+    selection = entry_history.Selection.from_payload(request.json)
+    history = _history_index()
+    unavailable = _entry_history_unavailable(selection, history)
+    if unavailable:
+        return unavailable
     langCode = int(request.json["langCode"])
     keyword: str = request.json.get("keyword", "")
     npcCreatedVersion = request.json.get("npcCreatedVersion")
@@ -891,7 +972,7 @@ def npcDialogueSearch():
     has_keyword = keyword.strip() != ""
     has_created = npcCreatedVersion and str(npcCreatedVersion).strip() != ""
     has_updated = npcUpdatedVersion and str(npcUpdatedVersion).strip() != ""
-    if not has_keyword and not has_created and not has_updated:
+    if not (has_keyword or has_created or has_updated or selection.include_removed):
         return jsonify({
             "data": {
                 "contents": {
@@ -904,11 +985,11 @@ def npcDialogueSearch():
         })
 
     start = time.time()
-    contents = _get_controllers().searchNpcDialogueEntries(  # type: ignore
-        keyword,
-        langCode,
-        npc_created_version=npcCreatedVersion,
-        npc_updated_version=npcUpdatedVersion,
+    search = _search_handler(_get_controllers().searchNpcDialogueEntries, history)
+    contents = entry_history.search_lists(
+        history, selection, langCode, keyword, request.json, {"npcs": "npc"},
+        lambda term: search(term, langCode, npc_created_version=npcCreatedVersion, npc_updated_version=npcUpdatedVersion),
+        limit=200,
     )
     end = time.time()
 
@@ -925,6 +1006,11 @@ def npcDialogueSearch():
 def npcDialogues():
     import time
 
+    selection = entry_history.Selection.from_payload(request.json)
+    history = _history_index()
+    unavailable = _entry_history_unavailable(selection, history)
+    if unavailable:
+        return unavailable
     npc_ids_input = request.json.get("npcIds")
     npcIds: list[int] = []
     if isinstance(npc_ids_input, list):
@@ -958,15 +1044,35 @@ def npcDialogues():
         pageSize = 20
 
     start = time.time()
-    contents = _get_controllers().getNpcDialogues(  # type: ignore
-        npcId,
-        npcIds=npcIds,
-        searchLang=searchLang,
-        dialogue_created_version=dialogueCreatedVersion,
-        dialogue_updated_version=dialogueUpdatedVersion,
-        page=page,
-        page_size=pageSize,
-    )
+    contents = {}
+
+    def active(_term=""):
+        contents.update(_get_controllers().getNpcDialogues(
+            npcId, npcIds=npcIds, searchLang=searchLang,
+            dialogue_created_version=dialogueCreatedVersion, dialogue_updated_version=dialogueUpdatedVersion,
+            page=page, page_size=pageSize,
+        ))
+        return contents["groups"], contents["totalGroups"]
+
+    if history:
+        if not npcIds and not npcId:
+            return jsonify({"data": None, "code": 400, "msg": "需要 NPC 标识"}), 400
+        history_lang = _entry_history_lang(searchLang)
+        if selection.include_removed:
+            page, pageSize = max(1, min(page, 100000)), max(1, min(pageSize, 100))
+            groups, total = entry_history.search_page(
+                history, selection, "npc_dialogue", ("npc_dialogue",), history_lang, "",
+                dict(request.json, npcIds=npcIds, npcId=npcId), page, pageSize, active,
+            )
+            if not contents:
+                contents = {"npcId": (npcIds or [npcId])[0], "npcIds": npcIds or [npcId], "npcName": request.json.get("npcName", "")}
+            contents.update(groups=groups, totalGroups=total, page=page, pageSize=pageSize)
+        else:
+            groups, total = active()
+            visible = history.decorate("npc_dialogue", groups, history_lang)
+            contents.update(groups=visible, totalGroups=total - (len(groups) - len(visible)))
+    else:
+        active()
     end = time.time()
 
     return jsonify({
@@ -1007,6 +1113,39 @@ def avatarSearch():
         "msg": "ok"
     })
 
+
+def _avatar_history_contents(kind, avatar_id, search_lang):
+    payload = request.json
+    selection = entry_history.Selection.from_payload(payload)
+    history = _history_index()
+    unavailable = _entry_history_unavailable(selection, history)
+    if unavailable:
+        return None, unavailable
+    controllers = _get_controllers()
+    method, field, limit = (
+        (controllers.getAvatarVoices, "voices", 400) if kind == "voice" else
+        (controllers.getAvatarStories, "stories", 800)
+    )
+    created = entry_history.version_tag(payload.get("createdVersion"))
+    updated = entry_history.version_tag(payload.get("updatedVersion"))
+
+    def active(_term):
+        result = method(avatar_id, search_lang)
+        if created or updated:
+            entries = [row for row in result[field] if controllers._entry_version_match(row, created, updated)]
+            result = {**result, field: entries}
+        return result
+
+    result = entry_history.search_lists(
+        history, selection, _entry_history_lang(search_lang), "", dict(payload, avatarIds=[avatar_id]),
+        {field: kind}, active, limit=limit, owner=avatar_id,
+    )
+    if "avatarId" not in result:
+        result["avatarId"] = avatar_id
+        result["avatarName"] = next((row["avatarName"] for row in result[field] if row.get("avatarName")), "")
+    return result, None
+
+
 @api_bp.route("/api/avatarVoice", methods=["POST"])
 def avatarVoice():
     import time
@@ -1022,7 +1161,9 @@ def avatarVoice():
     avatarId = int(avatarId)
 
     start = time.time()
-    contents = _get_controllers().getAvatarVoices(avatarId, searchLang) # type: ignore
+    contents, unavailable = _avatar_history_contents("voice", avatarId, searchLang)
+    if unavailable:
+        return unavailable
     end = time.time()
 
     return jsonify({
@@ -1038,11 +1179,15 @@ def avatarVoice():
 def avatarVoiceSearch():
     import time
 
+    selection = entry_history.Selection.from_payload(request.json)
+    history = _history_index()
+    unavailable = _entry_history_unavailable(selection, history)
+    if unavailable:
+        return unavailable
+    titleKeyword = request.json.get("titleKeyword", "")
     avatar_ids = request.json.get("avatarIds")
     if avatar_ids is not None and not isinstance(avatar_ids, list):
         return jsonify({"data": None, "code": 400, "msg": "avatarIds must be an array"}), 400
-
-    titleKeyword = request.json.get("titleKeyword", "")
     createdVersion = request.json.get("createdVersion")
     updatedVersion = request.json.get("updatedVersion")
     searchLang = request.json.get("searchLang")
@@ -1052,7 +1197,7 @@ def avatarVoiceSearch():
     has_title = str(titleKeyword).strip() != ""
     has_created = createdVersion and str(createdVersion).strip() != ""
     has_updated = updatedVersion and str(updatedVersion).strip() != ""
-    if not has_title and not has_created and not has_updated:
+    if not (has_title or has_created or has_updated or selection.include_removed):
         return jsonify({
             "data": {
                 "contents": {
@@ -1065,12 +1210,11 @@ def avatarVoiceSearch():
         })
 
     start = time.time()
-    contents = _get_controllers().searchAvatarVoicesByFilters( # type: ignore
-        title_keyword=titleKeyword,
-        searchLang=searchLang,
-        created_version=createdVersion,
-        updated_version=updatedVersion,
-        avatar_ids=avatar_ids,
+    search = _search_handler(_get_controllers().searchAvatarVoicesByFilters, history)
+    contents = entry_history.search_lists(
+        history, selection, _entry_history_lang(searchLang), titleKeyword, request.json, {"voices": "voice"},
+        lambda term: search(title_keyword=term, searchLang=searchLang, created_version=createdVersion,
+                            updated_version=updatedVersion, avatar_ids=avatar_ids),
     )
     end = time.time()
 
@@ -1098,7 +1242,9 @@ def avatarStory():
     avatarId = int(avatarId)
 
     start = time.time()
-    contents = _get_controllers().getAvatarStories(avatarId, searchLang) # type: ignore
+    contents, unavailable = _avatar_history_contents("story", avatarId, searchLang)
+    if unavailable:
+        return unavailable
     end = time.time()
 
     return jsonify({
@@ -1114,11 +1260,15 @@ def avatarStory():
 def avatarStorySearch():
     import time
 
+    selection = entry_history.Selection.from_payload(request.json)
+    history = _history_index()
+    unavailable = _entry_history_unavailable(selection, history)
+    if unavailable:
+        return unavailable
+    titleKeyword = request.json.get("titleKeyword", "")
     avatar_ids = request.json.get("avatarIds")
     if avatar_ids is not None and not isinstance(avatar_ids, list):
         return jsonify({"data": None, "code": 400, "msg": "avatarIds must be an array"}), 400
-
-    titleKeyword = request.json.get("titleKeyword", "")
     createdVersion = request.json.get("createdVersion")
     updatedVersion = request.json.get("updatedVersion")
     searchLang = request.json.get("searchLang")
@@ -1128,7 +1278,7 @@ def avatarStorySearch():
     has_title = str(titleKeyword).strip() != ""
     has_created = createdVersion and str(createdVersion).strip() != ""
     has_updated = updatedVersion and str(updatedVersion).strip() != ""
-    if not has_title and not has_created and not has_updated:
+    if not (has_title or has_created or has_updated or selection.include_removed):
         return jsonify({
             "data": {
                 "contents": {
@@ -1141,12 +1291,12 @@ def avatarStorySearch():
         })
 
     start = time.time()
-    contents = _get_controllers().searchAvatarStoriesByFilters( # type: ignore
-        title_keyword=titleKeyword,
-        searchLang=searchLang,
-        created_version=createdVersion,
-        updated_version=updatedVersion,
-        avatar_ids=avatar_ids,
+    search = _search_handler(_get_controllers().searchAvatarStoriesByFilters, history)
+    contents = entry_history.search_lists(
+        history, selection, _entry_history_lang(searchLang), titleKeyword, request.json, {"stories": "story"},
+        lambda term: search(title_keyword=term, searchLang=searchLang, created_version=createdVersion,
+                            updated_version=updatedVersion, avatar_ids=avatar_ids),
+        limit=1600,
     )
     end = time.time()
 
@@ -1284,6 +1434,11 @@ def getTextEntitySources():
 
 @api_bp.route("/api/catalogSearch", methods=["POST"])
 def catalogSearch():
+    selection = entry_history.Selection.from_payload(request.json)
+    history = _history_index()
+    unavailable = _entry_history_unavailable(selection, history)
+    if unavailable:
+        return unavailable
     keyword = request.json.get("keyword", "").strip()
     langCode = request.json.get("langCode")
     sourceTypeCode = request.json.get("sourceTypeCode")
@@ -1301,14 +1456,29 @@ def catalogSearch():
     has_created = bool(str(createdVersion or "").strip())
     has_updated = bool(str(updatedVersion or "").strip())
 
-    if not keyword and stc is None and sub is None and not has_created and not has_updated:
+    if not (keyword or stc is not None or sub is not None or has_created or has_updated or selection.include_removed):
         return jsonify({"data": None, "code": 400, "msg": "keyword or a filter is required"})
 
-    result = _get_controllers().searchCatalog(
-        keyword, int(langCode), stc, sub, page, pageSize,
-        createdVersion=createdVersion or None,
-        updatedVersion=updatedVersion or None,
-    )
+    controller = _get_controllers().searchCatalog
+    if not history:
+        result = controller(keyword, int(langCode), stc, sub, page, pageSize,
+                            createdVersion=createdVersion or None, updatedVersion=updatedVersion or None)
+    else:
+        start = time.perf_counter()
+        page, pageSize = max(1, min(100000, page)), max(1, min(100, pageSize))
+        search = _search_handler(controller, history)
+
+        def active(term):
+            result = search(term, int(langCode), stc, sub, page, pageSize,
+                            createdVersion=createdVersion or None, updatedVersion=updatedVersion or None)
+            return result["contents"], result["total"]
+
+        contents, total = entry_history.search_page(
+            history, selection, "catalog", ("catalog",), int(langCode), keyword,
+            dict(request.json, sourceTypeCode=stc, subCategory=sub), page, pageSize, active,
+        )
+        result = {"contents": contents, "total": total, "page": page, "pageSize": pageSize,
+                  "time": (time.perf_counter() - start) * 1000}
     return jsonify({"data": result, "code": 200, "msg": "ok"})
 
 

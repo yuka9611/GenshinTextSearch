@@ -15,6 +15,7 @@ const queryByKeyword = (
     sourceType = "",
     requestOptions = {},
 ) => {
+    const { entryStatus, removedVersion, ...axiosOptions } = requestOptions;
     return request.post("/api/keywordQuery", {
         keyword: keyword,
         langCode: langCode,
@@ -25,7 +26,9 @@ const queryByKeyword = (
         createdVersion: createdVersion,
         updatedVersion: updatedVersion,
         sourceType: sourceType,
-    }, requestOptions);
+        entryStatus: entryStatus || "current",
+        removedVersion: removedVersion || "",
+    }, axiosOptions);
 };
 
 /**
@@ -91,6 +94,9 @@ const searchByName = (
     questSourceType = "",
     speakerKeyword = "",
     readableCategory = "",
+    entryStatus = "current",
+    removedVersion = "",
+    nameMode = "all",
 ) => {
     return request.post("/api/nameSearch", {
         keyword: keyword,
@@ -100,19 +106,24 @@ const searchByName = (
         questSourceType: questSourceType,
         speakerKeyword: speakerKeyword,
         readableCategory: readableCategory,
+        entryStatus: entryStatus,
+        removedVersion: removedVersion,
+        nameMode: nameMode,
     });
 };
 
-const searchNpcDialogues = (keyword, langCode, npcCreatedVersion = "", npcUpdatedVersion = "") => {
+const searchNpcDialogues = (keyword, langCode, npcCreatedVersion = "", npcUpdatedVersion = "", entryStatus = "current", removedVersion = "") => {
     return request.post("/api/npcDialogueSearch", {
         keyword: keyword,
         langCode: langCode,
         npcCreatedVersion: npcCreatedVersion,
         npcUpdatedVersion: npcUpdatedVersion,
+        entryStatus: entryStatus,
+        removedVersion: removedVersion,
     });
 };
 
-const getNpcDialogues = (npcIds, searchLang, dialogueCreatedVersion = "", dialogueUpdatedVersion = "", page = 1, pageSize = 20) => {
+const getNpcDialogues = (npcIds, searchLang, dialogueCreatedVersion = "", dialogueUpdatedVersion = "", page = 1, pageSize = 20, entryStatus = "current", removedVersion = "", npcName = "", npcEntryStatus = "current", npcRemovedVersion = "") => {
     return request.post("/api/npcDialogues", {
         npcIds: npcIds,
         searchLang: searchLang,
@@ -120,6 +131,11 @@ const getNpcDialogues = (npcIds, searchLang, dialogueCreatedVersion = "", dialog
         dialogueUpdatedVersion: dialogueUpdatedVersion,
         page: page,
         pageSize: pageSize,
+        entryStatus: entryStatus,
+        removedVersion: removedVersion,
+        npcName: npcName,
+        npcEntryStatus: npcEntryStatus,
+        npcRemovedVersion: npcRemovedVersion,
     });
 };
 
@@ -130,37 +146,51 @@ const searchAvatar = (keyword, langCode) => {
     });
 };
 
-const getAvatarVoices = withCache((avatarId, searchLang) => {
+const getAvatarVoices = withCache((avatarId, searchLang, entryStatus = "current", removedVersion = "", createdVersion = "", updatedVersion = "") => {
     return request.post("/api/avatarVoice", {
         avatarId: avatarId,
-        searchLang: searchLang
+        searchLang: searchLang,
+        entryStatus,
+        removedVersion,
+        createdVersion,
+        updatedVersion,
     });
 });
 
-const searchAvatarVoices = (titleKeyword, createdVersion, updatedVersion, searchLang, avatarIds) => {
+const searchAvatarVoices = (titleKeyword, createdVersion, updatedVersion, searchLang, avatarIds, entryStatus = "current", removedVersion = "", avatarKeyword = "") => {
     return request.post("/api/avatarVoiceSearch", {
         titleKeyword: titleKeyword,
         createdVersion: createdVersion,
         updatedVersion: updatedVersion,
         searchLang: searchLang,
         avatarIds,
+        avatarKeyword,
+        entryStatus,
+        removedVersion,
     });
 };
 
-const getAvatarStories = withCache((avatarId, searchLang) => {
+const getAvatarStories = withCache((avatarId, searchLang, entryStatus = "current", removedVersion = "", createdVersion = "", updatedVersion = "") => {
     return request.post("/api/avatarStory", {
         avatarId: avatarId,
-        searchLang: searchLang
+        searchLang: searchLang,
+        entryStatus,
+        removedVersion,
+        createdVersion,
+        updatedVersion,
     });
 });
 
-const searchAvatarStories = (titleKeyword, createdVersion, updatedVersion, searchLang, avatarIds) => {
+const searchAvatarStories = (titleKeyword, createdVersion, updatedVersion, searchLang, avatarIds, entryStatus = "current", removedVersion = "", avatarKeyword = "") => {
     return request.post("/api/avatarStorySearch", {
         titleKeyword: titleKeyword,
         createdVersion: createdVersion,
         updatedVersion: updatedVersion,
         searchLang: searchLang,
         avatarIds,
+        avatarKeyword,
+        entryStatus,
+        removedVersion,
     });
 };
 
@@ -196,7 +226,7 @@ const getTextEntitySources = withCache((textHash, searchLang) => {
     });
 });
 
-const catalogSearch = (keyword, langCode, sourceTypeCode, subCategory, page = 1, pageSize = 50, createdVersion = "", updatedVersion = "") => {
+const catalogSearch = (keyword, langCode, sourceTypeCode, subCategory, page = 1, pageSize = 50, createdVersion = "", updatedVersion = "", entryStatus = "current", removedVersion = "") => {
     return request.post("/api/catalogSearch", {
         keyword: keyword,
         langCode: langCode,
@@ -206,11 +236,24 @@ const catalogSearch = (keyword, langCode, sourceTypeCode, subCategory, page = 1,
         pageSize: pageSize,
         createdVersion: createdVersion,
         updatedVersion: updatedVersion,
+        entryStatus: entryStatus,
+        removedVersion: removedVersion,
     }, { timeout: 30000 });
 };
 
 const getCatalogMeta = () => {
     return request.get("/api/catalogMeta");
+};
+
+const getEntryHistoryMeta = () => request.get("/api/entryHistoryMeta");
+
+const getEntryHistory = (entryHistoryId, langCode, page = 1, pageSize = 20) => {
+    return request.post("/api/entryHistory", {
+        entryHistoryId,
+        langCode,
+        page,
+        pageSize,
+    });
 };
 
 export default {
@@ -233,4 +276,6 @@ export default {
     getTextEntitySources,
     catalogSearch,
     getCatalogMeta,
+    getEntryHistoryMeta,
+    getEntryHistory,
 };

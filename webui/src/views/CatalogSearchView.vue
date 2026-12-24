@@ -10,6 +10,8 @@ import useSearchHistoryReplay from '@/composables/useSearchHistoryReplay'
 import SearchBar from '@/components/SearchBar.vue'
 import VersionFilter from '@/components/VersionFilter.vue'
 import ActiveFilterTags from '@/components/ActiveFilterTags.vue'
+import EntryHistoryControls from '@/components/EntryHistoryControls.vue'
+import EntryHistoryButton from '@/components/EntryHistoryButton.vue'
 
 const router = useRouter()
 const { selectedInputLanguage, supportedInputLanguage, loadLanguages } = useLanguage()
@@ -23,6 +25,8 @@ const {
 const keyword = ref('')
 const createdVersionFilter = ref('')
 const updatedVersionFilter = ref('')
+const entryStatusFilter = ref('current')
+const removedVersionFilter = ref('')
 const selectedMainCategory = ref('')
 const selectedSubCategory = ref('')
 const results = ref([])
@@ -76,7 +80,9 @@ const hasSearchCriteria = computed(() => {
     selectedMainCategory.value ||
     selectedSubCategory.value ||
     createdVersionFilter.value.trim() ||
-    updatedVersionFilter.value.trim()
+    updatedVersionFilter.value.trim() ||
+    entryStatusFilter.value !== 'current' ||
+    removedVersionFilter.value
   )
 })
 
@@ -131,7 +137,7 @@ const doSearch = async (page = 1) => {
 
   isLoading.value = true
   try {
-    const ans = (await api.catalogSearch(kw, langCode, stc, sub, page, pageSize.value, createdVersionFilter.value, updatedVersionFilter.value)).json
+    const ans = (await api.catalogSearch(kw, langCode, stc, sub, page, pageSize.value, createdVersionFilter.value, updatedVersionFilter.value, entryStatusFilter.value, removedVersionFilter.value)).json
     results.value = ans.contents || []
     totalCount.value = ans.total || 0
     currentPage.value = ans.page || page
@@ -226,6 +232,12 @@ const activeFilters = computed(() => {
   if (updatedVersionFilter.value) {
     filters.push({ key: 'updatedVersion', label: `更新版本: ${updatedVersionFilter.value}` })
   }
+  if (entryStatusFilter.value !== 'current') {
+    filters.push({ key: 'entryStatus', label: entryStatusFilter.value === 'removed' ? '仅已移除' : '全部条目' })
+  }
+  if (removedVersionFilter.value) {
+    filters.push({ key: 'removedVersion', label: `移除版本: ${removedVersionFilter.value}` })
+  }
   return filters
 })
 
@@ -235,6 +247,11 @@ const clearFilter = (key) => {
     subCategory: () => { selectedSubCategory.value = '' },
     createdVersion: () => { createdVersionFilter.value = '' },
     updatedVersion: () => { updatedVersionFilter.value = '' },
+    entryStatus: () => {
+      entryStatusFilter.value = 'current'
+      removedVersionFilter.value = ''
+    },
+    removedVersion: () => { removedVersionFilter.value = '' },
   }
   const action = map[key]
   if (!action) return
@@ -247,6 +264,8 @@ const clearAllFilters = () => {
     selectedSubCategory.value = ''
     createdVersionFilter.value = ''
     updatedVersionFilter.value = ''
+    entryStatusFilter.value = 'current'
+    removedVersionFilter.value = ''
   })
 }
 
@@ -261,6 +280,8 @@ const { restoringHistory } = useSearchHistoryReplay({
     selectedSubCategory.value = filters.subCategory || ''
     createdVersionFilter.value = filters.createdVersion || ''
     updatedVersionFilter.value = filters.updatedVersion || ''
+    entryStatusFilter.value = filters.entryStatus || 'current'
+    removedVersionFilter.value = filters.removedVersion || ''
   },
   search: () => doSearch(1),
 })
@@ -306,6 +327,11 @@ const { restoringHistory } = useSearchHistoryReplay({
           v-model:updatedVersion="updatedVersionFilter"
           @search="handleSearch"
         />
+        <EntryHistoryControls
+          v-model="entryStatusFilter"
+          v-model:removedVersion="removedVersionFilter"
+          @change="handleSearch"
+        />
       </div>
 
       <ActiveFilterTags
@@ -341,7 +367,13 @@ const { restoringHistory } = useSearchHistoryReplay({
             <span class="versionTag created">✦ 创建: {{ displayVersion(item, 'created') }}</span>
             <span v-if="showUpdatedVersionTag(item)" class="versionTag updated">↻ 更新: {{ displayVersion(item, 'updated') }}</span>
           </div>
-          <el-button size="small" type="primary" @click="gotoEntity(item)">查看详情</el-button>
+          <el-button v-if="item.entryStatus !== 'removed'" size="small" type="primary" @click="gotoEntity(item)">查看详情</el-button>
+          <EntryHistoryButton
+            :entryHistoryId="item.entryHistoryId"
+            :langCode="selectedInputLanguage"
+            :entryStatus="item.entryStatus"
+            :removedVersion="item.removedVersion"
+          />
         </el-card>
       </div>
     </div>

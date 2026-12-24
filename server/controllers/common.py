@@ -3544,6 +3544,8 @@ def _build_subtitle_obj(fileName, content, startTime, endTime, subtitleId, creat
         'origin': origin,
         'isSubtitle': True,
         'fileName': fileName,
+        'startTime': startTime,
+        'endTime': endTime,
         'subtitleId': subtitleId,
         'primarySource': _build_primary_source(
             "subtitle",
