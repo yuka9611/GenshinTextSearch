@@ -45,6 +45,13 @@ export const getDisplayPreferencesFingerprint = () => {
   ])
 }
 
+// 单次请求指定译文语言；不指定时沿用设置
+export const withResultLanguages = (payload, resultLanguages) => (
+  resultLanguages?.length
+    ? { ...payload, displayPreferences: { resultLanguages } }
+    : payload
+)
+
 export const injectDisplayPreferences = (requestConfig) => {
   if (!global.runtime.cloudMode && !global.config.cloudMode) {
     return requestConfig
@@ -61,7 +68,11 @@ export const injectDisplayPreferences = (requestConfig) => {
 
   requestConfig.data = {
     ...requestConfig.data,
-    displayPreferences: getDisplayPreferences(),
+    // 页面自己指定的语言优先于全局设置
+    displayPreferences: {
+      ...getDisplayPreferences(),
+      ...requestConfig.data.displayPreferences,
+    },
   }
   return requestConfig
 }

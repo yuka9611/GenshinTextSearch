@@ -1,9 +1,8 @@
 <template>
-  <div class="viewWrapper historyView">
+  <div class="viewWrapper pageShell">
     <h1 class="pageTitle">搜索记录</h1>
 
     <section class="syncBanner">
-      <span class="syncIcon"><i class="fi fi-rr-cloud"></i></span>
       <div class="syncCopy">
         <strong>{{ isSignedIn ? '搜索记录与偏好已按账号同步' : '登录后可同步搜索记录与偏好设置' }}</strong>
         <span>{{ isSignedIn ? `当前账号：${displayName}` : '访客记录仅保存在当前浏览器，登录后会自动迁移到账号。' }}</span>
@@ -205,61 +204,209 @@ const confirmClear = async () => {
 </script>
 
 <style scoped>
-.historyView { gap: 18px; }
 .syncBanner {
-  display: flex; align-items: center; gap: 16px; padding: 18px 20px;
-  border: 1px solid rgba(47, 105, 101, 0.22); border-radius: 18px;
-  background: linear-gradient(90deg, rgba(225, 237, 233, 0.76), rgba(255, 255, 255, 0.62));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+  padding: 14px 18px;
+  border-radius: var(--radius-panel);
+  background: var(--accent-soft);
 }
-.syncIcon { width: 44px; height: 44px; flex: 0 0 auto; border-radius: 50%; display: grid; place-items: center; color: var(--theme-primary); background: rgba(47, 105, 101, 0.09); font-size: 20px; }
-.syncCopy { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
-.syncCopy strong { color: var(--theme-ink); }
-.syncCopy span { color: var(--theme-text-muted); font-size: 13px; }
-.syncActions { display: flex; gap: 8px; flex-wrap: wrap; }
-.syncActions .el-button { margin-left: 0; }
-.authPending { color: var(--theme-text-muted); font-size: 13px; }
-.googleMark { color: #4285f4; font-weight: 800; }
-.historyPanel { border: 1px solid var(--theme-border); border-radius: 18px; background: rgba(255, 255, 255, 0.54); overflow: hidden; box-shadow: 0 12px 24px rgba(44, 57, 54, 0.07); }
-.historyToolbar { display: flex; gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--theme-border); }
-.typeFilter { width: 190px; }
-.keywordFilter { flex: 1; min-width: 180px; }
-.clearButton { margin-left: auto; color: var(--theme-accent, #9d6d29); }
-.historyLoading { padding: 20px; }
-.historyTable { width: 100%; }
-.historyHeader, .historyRow { display: grid; grid-template-columns: 150px minmax(140px, 1fr) minmax(220px, 2fr) 80px 110px 148px; align-items: center; gap: 12px; padding: 12px 18px; }
-.historyHeader { color: var(--theme-text-muted); font-size: 12px; font-weight: 700; background: rgba(47, 105, 101, 0.035); border-bottom: 1px solid var(--theme-border); }
-.historyRow { min-height: 58px; border-bottom: 1px solid var(--theme-border); color: var(--theme-text); cursor: pointer; }
-.historyRow:hover { background: rgba(47, 105, 101, 0.035); }
-.historyType { display: flex; align-items: center; gap: 8px; }
-.historyType i { color: var(--theme-primary); }
-.historyKeyword { padding: 0; border: 0; background: none; font: inherit; font-weight: 700; text-align: left; cursor: pointer; color: var(--theme-primary-strong); overflow-wrap: anywhere; }
-.historyKeyword:hover { text-decoration: underline; }
-.historyKeyword:focus-visible { outline: 2px solid var(--theme-primary); outline-offset: 3px; }
-.historyFilters { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--theme-text-muted); font-size: 13px; }
-.historyTime { font-size: 13px; color: var(--theme-text-muted); }
-.historyActions { display: flex; align-items: center; gap: 2px; }
-.historyActions .el-button { margin-left: 0; }
-.historyFooter { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; color: var(--theme-text-muted); font-size: 13px; }
-[data-theme="dark"] .syncBanner { background: linear-gradient(90deg, rgba(47, 105, 101, 0.2), rgba(30, 40, 37, 0.72)); }
-[data-theme="dark"] .historyPanel { background: rgba(30, 40, 37, 0.55); }
-@media (max-width: 980px) {
-  .historyHeader { display: none; }
-  .historyRow { grid-template-columns: 1fr auto; gap: 7px 12px; padding: 16px; }
-  .historyType, .historyKeyword, .historyFilters { grid-column: 1; }
-  .historyRow > span:nth-child(4), .historyTime, .historyActions { grid-column: 2; }
-  .historyRow > span:nth-child(4) { grid-row: 1; text-align: right; }
+
+.syncCopy {
+  flex: 1 1 280px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.syncCopy strong {
+  font-weight: 600;
+}
+
+.syncCopy span,
+.authPending {
+  color: var(--ink-2);
+  font-size: 0.875rem;
+}
+
+.syncActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.syncActions .el-button {
+  margin: 0;
+}
+
+.googleMark {
+  color: #4285f4;
+  font-weight: 700;
+}
+
+.syncActions .fi,
+.syncActions .googleMark {
+  margin-right: 6px;
+}
+
+.historyPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.historyToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.typeFilter {
+  width: 180px;
+}
+
+.keywordFilter {
+  flex: 1 1 200px;
+}
+
+.clearButton {
+  height: var(--control-height);
+}
+
+.clearButton .fi {
+  margin-right: 6px;
+}
+
+.historyLoading,
+.historyTable {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+
+.historyLoading {
+  padding: 20px;
+}
+
+.historyHeader,
+.historyRow {
+  display: grid;
+  grid-template-columns: 140px minmax(140px, 1fr) minmax(180px, 2fr) 72px 110px 136px;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 18px;
+}
+
+.historyHeader {
+  background: var(--sunken);
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+}
+
+.historyRow {
+  min-height: 52px;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.historyRow:hover {
+  background: var(--sunken);
+}
+
+.historyType {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-2);
+  font-size: 0.875rem;
+}
+
+.historyType .fi {
+  display: inline-flex;
+}
+
+.historyKeyword {
+  color: var(--accent);
+  font-weight: 600;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.historyFilters {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.historyFilters,
+.historyTime {
+  color: var(--ink-2);
+  font-size: 0.875rem;
+}
+
+.historyActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.historyActions .el-button {
+  margin: 0;
+}
+
+.historyFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--ink-2);
+  font-size: 0.875rem;
+}
+
+@media (max-width: 1100px) {
+  .historyHeader {
+    display: none;
+  }
+
+  .historyRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 16px;
+    padding: 12px 16px;
+  }
+
+  .historyRow:first-of-type {
+    border-top: 0;
+  }
+
+  .historyType,
+  .historyKeyword,
+  .historyFilters {
+    grid-column: 1;
+  }
+
+  .historyRow > span:nth-child(4)::after {
+    content: " 条";
+  }
+
+  .historyRow > span:nth-child(4),
+  .historyTime,
+  .historyActions {
+    grid-column: 2;
+    justify-self: end;
+  }
+
+  .historyRow > span:nth-child(4) { grid-row: 1; }
   .historyTime { grid-row: 2; }
-  .historyActions { grid-row: 3 / span 2; }
+  .historyActions { grid-row: 3; }
 }
+
 @media (max-width: 680px) {
-  .syncBanner { align-items: flex-start; flex-wrap: wrap; padding: 16px; }
-  .syncActions { width: 100%; }
-  .syncActions .el-button { flex: 1; }
-  .historyToolbar { flex-wrap: wrap; }
-  .typeFilter, .keywordFilter, .clearButton { width: 100%; flex: 1 1 100%; margin-left: 0; }
-  .historyRow { grid-template-columns: 1fr; }
-  .historyRow > *, .historyType, .historyKeyword, .historyFilters, .historyRow > span:nth-child(4), .historyTime, .historyActions { grid-column: 1; grid-row: auto; text-align: left; }
-  .historyActions { justify-content: flex-end; }
-  .historyFooter { flex-direction: column; gap: 10px; }
+  .typeFilter {
+    flex: 1 1 100%;
+  }
 }
 </style>

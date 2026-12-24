@@ -1,4 +1,5 @@
 <script setup>
+import { langTag } from '@/utils/langTag'
 import { onBeforeMount, ref, watch, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -114,13 +115,14 @@ const showUpdatedVersionTag = (item) => {
   )
 }
 
-const resolveDisplayText = (textObj) => {
-  if (!textObj || !textObj.translates) return ''
+const resolveDisplayLang = (textObj) => {
+  const translates = textObj?.translates || {}
   const langKey = String(selectedInputLanguage.value)
-  if (textObj.translates[langKey]) return textObj.translates[langKey]
-  const keys = Object.keys(textObj.translates)
-  if (keys.length === 0) return ''
-  return textObj.translates[keys[0]] || ''
+  return translates[langKey] ? langKey : Object.keys(translates)[0]
+}
+
+const resolveDisplayText = (textObj) => {
+  return textObj?.translates?.[resolveDisplayLang(textObj)] || ''
 }
 
 const normalizeCopyText = (text) => {
@@ -258,28 +260,28 @@ watch(selectedInputLanguage, async () => {
 
 <template>
   <div class="viewWrapper pageShell entityView">
-    <div class="pageHeader entityHeader">
+    <div class="pageHeader">
       <div class="headerLeft">
         <div v-if="entity && !isGroupedView" class="entityMetaTags tagRow">
-          <el-tag v-if="entity.sourceTypeLabel" effect="plain">{{ entity.sourceTypeLabel }}</el-tag>
-          <el-tag v-if="entity.subCategoryLabel" effect="plain" type="info">{{ entity.subCategoryLabel }}</el-tag>
-          <el-tag effect="plain">{{ uiText.entityId }}: {{ entity.entityId }}</el-tag>
+          <span class="versionTag" v-if="entity.sourceTypeLabel">{{ entity.sourceTypeLabel }}</span>
+          <span class="versionTag" v-if="entity.subCategoryLabel">{{ entity.subCategoryLabel }}</span>
+          <span class="versionTag">{{ uiText.entityId }} {{ entity.entityId }}</span>
         </div>
         <div v-else-if="entity && isGroupedView" class="entityMetaTags tagRow">
-          <el-tag v-if="displayRouteTextHash" effect="plain">{{ uiText.textHash }}: {{ displayRouteTextHash }}</el-tag>
-          <el-tag v-if="sourceCount" effect="plain" type="info">{{ uiText.sourceCount }}: {{ sourceCount }}</el-tag>
+          <span class="versionTag" v-if="displayRouteTextHash">{{ uiText.textHash }} {{ displayRouteTextHash }}</span>
+          <span class="versionTag" v-if="sourceCount">{{ uiText.sourceCount }} {{ sourceCount }}</span>
         </div>
         <h1 class="pageTitle">{{ title }}</h1>
         <div v-if="entity && !isGroupedView" class="versionTags tagRow">
-          <span v-if="resolveVersionValue(entity.createdVersion, entity.createdVersionRaw)" class="versionTag created" :title="entity.createdVersionRaw || ''">
-            ✦ 创建: {{ formatVersionTag(entity.createdVersion, entity.createdVersionRaw) }}
+          <span v-if="resolveVersionValue(entity.createdVersion, entity.createdVersionRaw)" class="versionTag" :title="entity.createdVersionRaw || ''">
+            创建 {{ formatVersionTag(entity.createdVersion, entity.createdVersionRaw) }}
           </span>
           <span
             v-if="shouldShowUpdatedVersionTag(entity.createdVersion, entity.createdVersionRaw, entity.updatedVersion, entity.updatedVersionRaw)"
-            class="versionTag updated"
+            class="versionTag"
             :title="entity.updatedVersionRaw || ''"
           >
-            ↻ 更新: {{ formatVersionTag(entity.updatedVersion, entity.updatedVersionRaw) }}
+            更新 {{ formatVersionTag(entity.updatedVersion, entity.updatedVersionRaw) }}
           </span>
         </div>
       </div>
@@ -287,7 +289,7 @@ watch(selectedInputLanguage, async () => {
         <el-select v-model="selectedInputLanguage" class="langSelect" :placeholder="uiText.language" filterable>
           <el-option v-for="(name, code) in supportedInputLanguage" :key="`lang-${code}`" :label="name" :value="code" />
         </el-select>
-        <el-button class="controlButton entityBackButton" @click="router.back()">{{ uiText.back }}</el-button>
+        <el-button @click="router.back()">{{ uiText.back }}</el-button>
       </div>
     </div>
 
@@ -300,20 +302,20 @@ watch(selectedInputLanguage, async () => {
         :key="`entity-group-${group.sourceTypeCode}-${group.entityId}`"
         class="sourceGroup"
       >
-        <div class="sourceGroupHeader resultCard cardPanel">
+        <div class="sourceGroupHeader">
           <div class="entityMetaTags tagRow">
-            <el-tag v-if="group.sourceTypeLabel" effect="plain">{{ group.sourceTypeLabel }}</el-tag>
-            <el-tag v-if="group.subCategoryLabel" effect="plain" type="info">{{ group.subCategoryLabel }}</el-tag>
-            <el-tag effect="plain">{{ uiText.entityId }}: {{ group.entityId }}</el-tag>
+            <span class="versionTag" v-if="group.sourceTypeLabel">{{ group.sourceTypeLabel }}</span>
+            <span class="versionTag" v-if="group.subCategoryLabel">{{ group.subCategoryLabel }}</span>
+            <span class="versionTag">{{ uiText.entityId }} {{ group.entityId }}</span>
           </div>
           <h2 class="groupTitle">{{ resolveGroupTitle(group) }}</h2>
           <p v-if="resolveGroupSubtitle(group)" class="groupSubtitle">{{ resolveGroupSubtitle(group) }}</p>
           <div v-if="hasCreatedVersionTag(group) || showUpdatedVersionTag(group)" class="versionTags tagRow">
-            <span v-if="hasCreatedVersionTag(group)" class="versionTag created" :title="group.createdVersionRaw || ''">
-              ✦ 创建: {{ displayVersion(group, 'created') }}
+            <span v-if="hasCreatedVersionTag(group)" class="versionTag" :title="group.createdVersionRaw || ''">
+              创建 {{ displayVersion(group, 'created') }}
             </span>
-            <span v-if="showUpdatedVersionTag(group)" class="versionTag updated" :title="group.updatedVersionRaw || ''">
-              ↻ 更新: {{ displayVersion(group, 'updated') }}
+            <span v-if="showUpdatedVersionTag(group)" class="versionTag" :title="group.updatedVersionRaw || ''">
+              更新 {{ displayVersion(group, 'updated') }}
             </span>
           </div>
         </div>
@@ -326,23 +328,21 @@ watch(selectedInputLanguage, async () => {
           >
             <div class="entityCardHeader">
               <div class="entityCardTitle">
-                <el-tag size="small" effect="plain">{{ entry.fieldLabel }}</el-tag>
-                <el-tag
+                <strong>{{ entry.fieldLabel }}</strong>
+                <span
                   v-if="resolveReadableCategoryLabel(entry) && resolveReadableCategoryLabel(entry) !== entry.fieldLabel"
-                  size="small"
-                  effect="plain"
-                  type="success"
+                  class="versionTag"
                 >
                   {{ resolveReadableCategoryLabel(entry) }}
-                </el-tag>
-                <el-tag v-if="resolveEntryTextHash(entry)" size="small" effect="plain" type="info">
-                  {{ uiText.textHash }}: {{ resolveEntryTextHash(entry) }}
-                </el-tag>
+                </span>
+                <span class="versionTag" v-if="resolveEntryTextHash(entry)">
+                  {{ uiText.textHash }} {{ resolveEntryTextHash(entry) }}
+                </span>
               </div>
               <button
                 v-if="isCopyableText(resolveDisplayText(entry.text))"
                 type="button"
-                class="copyButton"
+                class="iconButton"
                 :title="uiText.copy"
                 @click="copyToClipboard(resolveDisplayText(entry.text))"
               >
@@ -350,7 +350,7 @@ watch(selectedInputLanguage, async () => {
               </button>
             </div>
             <div class="entityCardBody">
-              <StylizedText :text="resolveDisplayText(entry.text)" :keyword="keyword" />
+              <StylizedText :text="resolveDisplayText(entry.text)" :keyword="keyword" :lang="langTag(resolveDisplayLang(entry.text))" />
             </div>
           </el-card>
         </div>
@@ -365,23 +365,21 @@ watch(selectedInputLanguage, async () => {
       >
         <div class="entityCardHeader">
           <div class="entityCardTitle">
-            <el-tag size="small" effect="plain">{{ entry.fieldLabel }}</el-tag>
-                <el-tag
+            <strong>{{ entry.fieldLabel }}</strong>
+                <span
                   v-if="resolveReadableCategoryLabel(entry) && resolveReadableCategoryLabel(entry) !== entry.fieldLabel"
-                  size="small"
-                  effect="plain"
-                  type="success"
+                  class="versionTag"
                 >
                   {{ resolveReadableCategoryLabel(entry) }}
-                </el-tag>
-            <el-tag v-if="resolveEntryTextHash(entry)" size="small" effect="plain" type="info">
-              {{ uiText.textHash }}: {{ resolveEntryTextHash(entry) }}
-            </el-tag>
+                </span>
+            <span class="versionTag" v-if="resolveEntryTextHash(entry)">
+              {{ uiText.textHash }} {{ resolveEntryTextHash(entry) }}
+            </span>
           </div>
           <button
             v-if="isCopyableText(resolveDisplayText(entry.text))"
             type="button"
-            class="copyButton"
+            class="iconButton"
             :title="uiText.copy"
             @click="copyToClipboard(resolveDisplayText(entry.text))"
           >
@@ -389,7 +387,7 @@ watch(selectedInputLanguage, async () => {
           </button>
         </div>
         <div class="entityCardBody">
-          <StylizedText :text="resolveDisplayText(entry.text)" :keyword="keyword" />
+          <StylizedText :text="resolveDisplayText(entry.text)" :keyword="keyword" :lang="langTag(resolveDisplayLang(entry.text))" />
         </div>
       </el-card>
     </div>
@@ -397,166 +395,92 @@ watch(selectedInputLanguage, async () => {
 </template>
 
 <style scoped>
-.entityView {
-  gap: 16px;
-}
-
 .pageHeader {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+  gap: 16px 24px;
 }
 
 .headerLeft {
+  flex: 1 1 320px;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
 }
 
 .headerRight {
-  display: inline-flex;
-  align-items: stretch;
-  gap: 10px;
-  flex-wrap: wrap;
+  display: flex;
+  gap: 8px;
 }
 
-.pageTitle {
-  margin: 0;
-}
-
-.pageMeta {
-  color: var(--theme-text-muted);
-  font-size: 13px;
-}
-
-.entityMetaTags {
-  margin-bottom: 2px;
+.headerRight .el-button {
+  height: var(--control-height);
 }
 
 .langSelect {
-  min-width: 160px;
-}
-
-.entityBackButton {
-  align-self: stretch;
-  min-height: 34px;
-  padding: 0 14px;
-  font-size: 13px;
-}
-
-.entityEntries {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  width: 168px;
 }
 
 .sourceGroups {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-}
-
-.sourceGroup {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  gap: 32px;
 }
 
 .sourceGroupHeader {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-
-.sourceGroupHeader:hover {
-  transform: none;
+  gap: 2px;
+  margin-bottom: 12px;
 }
 
 .groupTitle {
-  margin: 0;
-  font-size: 20px;
+  font-size: 1.125rem;
+  font-weight: 600;
 }
 
 .groupSubtitle {
-  margin: 0;
-  color: var(--theme-text-muted);
-  font-size: 13px;
+  color: var(--ink-2);
+  font-size: 0.875rem;
 }
 
-.entityCard {
+.entityEntries {
+  display: flex;
+  flex-direction: column;
   gap: 12px;
-}
-
-.entityCard:hover {
-  transform: none;
 }
 
 .entityCardHeader {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 0;
-  padding-bottom: 12px;
-  border-bottom: 1px solid rgba(190, 164, 124, 0.18);
+  min-height: 32px;
 }
 
 .entityCardTitle {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 14px;
   min-width: 0;
 }
 
-.copyButton {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border-radius: 50%;
-  border: 1px solid var(--theme-border);
-  background: var(--theme-input);
-  color: var(--theme-text-muted);
-  font-size: 13px;
-  cursor: pointer;
-  transition: all 0.18s ease;
-  line-height: 1;
-  box-shadow: 0 4px 12px rgba(44, 57, 54, 0.06);
+.entityCardTitle strong {
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 
-.copyButton i {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  line-height: 1;
-}
-
-.copyButton:hover {
-  color: var(--theme-accent);
-  border-color: var(--theme-accent);
-  background: var(--theme-accent-soft);
-  transform: scale(1.08);
-}
-
-.copyButton:focus-visible {
-  outline: none;
-  color: var(--theme-accent);
-  border-color: var(--theme-accent);
-  background: var(--theme-accent-soft);
-  box-shadow: 0 0 0 3px rgba(var(--theme-primary-rgb), 0.18);
-}
-
-.entityCardBody :deep(p) {
-  margin: 0;
+.entityCardBody {
+  max-width: 46em;
+  padding-bottom: 6px;
+  font-size: 1.0625rem;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 680px) {
@@ -565,8 +489,7 @@ watch(selectedInputLanguage, async () => {
   }
 
   .langSelect {
-    min-width: 0;
-    flex: 1 1 180px;
+    flex: 1 1 0;
   }
 }
 </style>

@@ -290,8 +290,14 @@ const { restoringHistory } = useSearchHistoryReplay({
 
 <template>
   <div class="viewWrapper">
+    <header class="viewHead">
+      <div>
+        <h1 class="pageTitle">图鉴搜索</h1>
+        <p class="helpText">查找道具、武器、圣遗物、摆设等条目及其文本。</p>
+      </div>
+    </header>
+
     <div class="stickySearchSection">
-      <h2 class="pageTitle">图鉴搜索</h2>
       <SearchBar
         v-model:keyword="keyword"
         v-model:selectedLanguage="selectedInputLanguage"
@@ -304,8 +310,8 @@ const { restoringHistory } = useSearchHistoryReplay({
       <div class="filterBar">
         <div class="filterItem">
           <span class="filterLabel">大分类</span>
-          <el-select v-model="selectedMainCategory" placeholder="全部大分类" clearable>
-            <el-option label="全部大分类" value="" />
+          <el-select v-model="selectedMainCategory" placeholder="不限" clearable>
+            <el-option label="不限" value="" />
             <template #label="{ label, value }">{{ mainCategories[value] || label }}</template>
             <el-option v-for="[code, label] in visibleMainCategories" :key="`cat-${code}`" :label="label" :value="code" />
           </el-select>
@@ -313,8 +319,8 @@ const { restoringHistory } = useSearchHistoryReplay({
 
         <div class="filterItem">
           <span class="filterLabel">二级分类</span>
-          <el-select v-model="selectedSubCategory" placeholder="全部二级分类" clearable>
-            <el-option label="全部二级分类" value="" />
+          <el-select v-model="selectedSubCategory" placeholder="不限" clearable>
+            <el-option label="不限" value="" />
             <el-option v-for="opt in subCategoryOptions" :key="`sub-${opt.value}`" :label="opt.label" :value="opt.value" />
           </el-select>
         </div>
@@ -343,7 +349,7 @@ const { restoringHistory } = useSearchHistoryReplay({
 
     <div v-if="totalCount > 0" class="resultSummary">
       <span class="resultCount">
-        搜索 "<strong>{{ keyword || '全部' }}</strong>" 共 <strong>{{ totalCount }}</strong> 条结果
+        <template v-if="keyword"><strong>“{{ keyword }}”</strong> </template>共 <strong>{{ totalCount }}</strong> 条结果
       </span>
     </div>
 
@@ -360,20 +366,22 @@ const { restoringHistory } = useSearchHistoryReplay({
           class="resultCard cardPanel"
         >
           <div class="cardTitle cardTitleText">{{ item.title }}</div>
-          <div class="cardMeta cardMetaText">ID: {{ item.entityId }}</div>
+          <div class="cardMeta cardMetaText">ID {{ item.entityId }}</div>
           <div class="versionTags tagRow">
             <el-tag v-if="item.sourceTypeLabel" size="small" effect="plain" type="success">{{ item.sourceTypeLabel }}</el-tag>
             <el-tag v-if="item.subCategoryLabel" size="small" effect="plain" type="info">{{ item.subCategoryLabel }}</el-tag>
-            <span class="versionTag created">✦ 创建: {{ displayVersion(item, 'created') }}</span>
-            <span v-if="showUpdatedVersionTag(item)" class="versionTag updated">↻ 更新: {{ displayVersion(item, 'updated') }}</span>
+            <span class="versionTag">创建 {{ displayVersion(item, 'created') }}</span>
+            <span v-if="showUpdatedVersionTag(item)" class="versionTag">更新 {{ displayVersion(item, 'updated') }}</span>
           </div>
-          <el-button v-if="item.entryStatus !== 'removed'" size="small" type="primary" @click="gotoEntity(item)">查看详情</el-button>
-          <EntryHistoryButton
-            :entryHistoryId="item.entryHistoryId"
-            :langCode="selectedInputLanguage"
-            :entryStatus="item.entryStatus"
-            :removedVersion="item.removedVersion"
-          />
+          <div class="cardActions">
+            <el-button v-if="item.entryStatus !== 'removed'" size="small" type="primary" @click="gotoEntity(item)">查看详情</el-button>
+            <EntryHistoryButton
+              :entryHistoryId="item.entryHistoryId"
+              :langCode="selectedInputLanguage"
+              :entryStatus="item.entryStatus"
+              :removedVersion="item.removedVersion"
+            />
+          </div>
         </el-card>
       </div>
     </div>
@@ -391,31 +399,3 @@ const { restoringHistory } = useSearchHistoryReplay({
     />
   </div>
 </template>
-
-<style scoped>
-.loadingArea {
-  margin-top: 16px;
-}
-
-/* VersionFilter spans 2 grid columns in the 5-col filterBar */
-:deep(.versionFilterGroup) {
-  grid-column: span 2;
-}
-
-/* CatalogSearchView: 2 category filters + VersionFilter (span 2) = 4 columns */
-.filterBar {
-  grid-template-columns: repeat(2, minmax(0, 1fr)) repeat(2, minmax(0, 0.85fr));
-}
-
-@media (max-width: 860px) {
-  .filterBar {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 680px) {
-  .filterBar {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-</style>

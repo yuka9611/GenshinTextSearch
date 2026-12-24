@@ -6,6 +6,7 @@ import EntryHistoryButton from "@/components/EntryHistoryButton.vue";
 import { computed } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
+import { langTag } from "@/utils/langTag";
 
 const UI_TEXT = Object.freeze({
     noTextToCopy: "没有可复制的文本",
@@ -13,16 +14,23 @@ const UI_TEXT = Object.freeze({
     copyFailed: "复制失败",
     unknown: "未知",
     textHash: "Text Hash",
-    created: "✦ 创建",
-    updated: "↻ 更新",
+    created: "创建",
+    updated: "更新",
     source: "来源",
-    sourceDetail: "来源详情",
+    sourceDetail: "查看来源",
     copy: "复制",
     audioUnavailable: "当前语言暂无语音",
     audioMissing: "未找到语音文件",
 });
 
-const props = defineProps(["translateObj", "keyword", "searchLang"]);
+const props = defineProps(["translateObj", "keyword", "searchLang", "languages"]);
+
+// 页面选过语言时，按所选语言和顺序显示
+const renditions = computed(() => {
+    const translates = props.translateObj.translates || {};
+    const codes = props.languages?.length ? props.languages : Object.keys(translates);
+    return codes.filter((code) => code in translates).map((code) => [String(code), translates[code]]);
+});
 const emit = defineEmits(["onVoicePlay"]);
 const router = useRouter();
 
@@ -312,8 +320,6 @@ const hasAnyVersionInfo = () => {
     return hasCreatedVersionTag() || !!resolveVersionValue(props.translateObj.updatedVersion, props.translateObj.updatedVersionRaw);
 };
 
-const showColorStrip = computed(() => showSourcePanel.value || hasVoicePaths());
-
 const showUpdatedVersionTag = () => {
     const updated = resolveVersionValue(props.translateObj.updatedVersion, props.translateObj.updatedVersionRaw);
     if (!updated) return false;
@@ -323,31 +329,22 @@ const showUpdatedVersionTag = () => {
 </script>
 
 <template>
-    <div class="entry" :class="{ 'entry-with-strip': showColorStrip }" :data-source-type="primarySource?.sourceType || undefined">
-        <div v-if="showSourcePanel" class="sourcePanel">
+    <article class="entry" :data-source-type="primarySource?.sourceType || undefined">
+        <header v-if="showSourcePanel" class="entryHead">
             <span class="sourceType">{{ sourceTypeLabel }}</span>
-            <div class="sourceText">
-                <StylizedText :text="sourceTitle" :keyword="$props.keyword" class="sourceTitle" />
-                <StylizedText v-if="sourceSubtitle" :text="sourceSubtitle" :keyword="$props.keyword" class="sourceSubtitle" />
-            </div>
-            <div class="sourceActions">
-                <button v-if="canOpenDetail()" class="source-detail-btn" @click="openSourceDetail">
-                    <span class="sourceDetailArrow" aria-hidden="true">→</span>
-                    {{ UI_TEXT.sourceDetail }}
-                </button>
-                <span v-if="showSourceCount" class="sourceCount">{{ sourceCount }} 个来源</span>
-            </div>
-        </div>
+            <StylizedText :text="sourceTitle" :keyword="$props.keyword" class="sourceTitle" />
+            <StylizedText v-if="sourceSubtitle" :text="sourceSubtitle" :keyword="$props.keyword" class="sourceSubtitle" />
+            <span v-if="showSourceCount" class="sourceCount">共 {{ sourceCount }} 个来源</span>
+            <button v-if="canOpenDetail()" type="button" class="sourceDetail" @click="openSourceDetail">
+                {{ UI_TEXT.sourceDetail }}
+            </button>
+        </header>
 
-        <div v-if="displayTextHash" class="entryMetaRow">
-            <span class="hashTag">{{ UI_TEXT.textHash }}: {{ displayTextHash }}</span>
-        </div>
-
-        <div class="translate" v-for="(translate, translateKey) in props.translateObj.translates" :key="translateKey">
-            <div class="info">
-                <span class="language-label">{{ global.languages[translateKey] }}:</span>
-                <div class="translateActions">
-                    <span v-if="shouldShowVoiceButton(translateKey)" class="voice-buttons">
+        <div class="renditions" :class="{ isPaired: renditions.length === 4 }">
+            <section v-for="[translateKey, translate] in renditions" :key="translateKey" class="rendition">
+                <div class="renditionHead">
+                    <span class="languageName">{{ global.languages[translateKey] }}</span>
+                    <span v-if="shouldShowVoiceButton(translateKey)" class="voiceButtons">
                         <PlayVoiceButton
                             v-for="voice in props.translateObj.voicePaths"
                             :key="`${voice}-${translateKey}`"
@@ -359,465 +356,193 @@ const showUpdatedVersionTag = () => {
                             @on-voice-play="onVoicePlay"
                         />
                     </span>
-                    <button type="button" class="copyButton" @click="copyToClipboard(translate)" :title="UI_TEXT.copy">
-                        <i class="fi fi-rr-copy"></i>
+                    <button
+                        type="button"
+                        class="iconButton"
+                        :title="UI_TEXT.copy"
+                        :aria-label="`${UI_TEXT.copy}${global.languages[translateKey] || ''}`"
+                        @click="copyToClipboard(translate)"
+                    >
+                        <i class="fi fi-rr-copy" aria-hidden="true"></i>
                     </button>
                 </div>
-            </div>
-            <StylizedText :text="translate" :keyword="$props.keyword" />
+                <StylizedText :text="translate" :keyword="$props.keyword" :lang="langTag(translateKey)" class="renditionText" />
+            </section>
         </div>
 
-        <div class="versionTags" v-if="hasAnyVersionInfo()">
-            <span
-                v-if="hasCreatedVersionTag()"
-                class="versionTag created"
-                :title="props.translateObj.createdVersionRaw || ''"
-            >
+        <footer v-if="displayTextHash || hasAnyVersionInfo() || props.translateObj.entryHistoryId" class="entryFoot">
+            <span v-if="hasCreatedVersionTag()" class="versionTag" :title="props.translateObj.createdVersionRaw || ''">
                 {{ UI_TEXT.created }} {{ formatVersion(props.translateObj.createdVersion, props.translateObj.createdVersionRaw) }}
             </span>
-            <span
-                v-if="showUpdatedVersionTag()"
-                class="versionTag updated"
-                :title="props.translateObj.updatedVersionRaw || ''"
-            >
+            <span v-if="showUpdatedVersionTag()" class="versionTag" :title="props.translateObj.updatedVersionRaw || ''">
                 {{ UI_TEXT.updated }} {{ formatVersion(props.translateObj.updatedVersion, props.translateObj.updatedVersionRaw) }}
             </span>
-        </div>
-        <div v-if="props.translateObj.entryHistoryId" class="historyActions">
+            <span v-if="displayTextHash" class="versionTag">{{ UI_TEXT.textHash }} {{ displayTextHash }}</span>
             <EntryHistoryButton
+                v-if="props.translateObj.entryHistoryId"
                 :entryHistoryId="props.translateObj.entryHistoryId"
                 :langCode="props.searchLang"
                 :entryStatus="props.translateObj.entryStatus"
                 :removedVersion="props.translateObj.removedVersion"
             />
-        </div>
-    </div>
+        </footer>
+    </article>
 </template>
 
 <style scoped>
-.translate {
-    padding: 12px 0 12px 8px;
-}
-
-.historyActions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    margin-top: 8px;
-}
-
-.translate + .translate {
-    border-top: 1px solid rgba(190, 164, 124, 0.18);
-}
-
-
-.translate:last-child {
-    border-bottom: none;
-}
-
+/* 相邻结果连成一张对照表，只在首尾处收圆角 */
 .entry {
-    position: relative;
+    --type-color: var(--type-other);
     overflow: hidden;
-    line-height: 1.6;
-    transition: transform 0.25s ease, box-shadow 0.25s ease, background 0.25s ease, border-color 0.25s ease;
-    border-radius: 22px;
-    padding: 20px 20px 18px;
-    margin-bottom: 14px;
-    background:
-        linear-gradient(180deg, rgba(255, 253, 248, 0.98), rgba(249, 243, 232, 0.94));
-    border: 1px solid rgba(190, 164, 124, 0.32);
-    box-shadow: 0 12px 26px rgba(44, 57, 54, 0.07);
+    border: 1px solid var(--line);
+    border-bottom-width: 0;
+    background: var(--surface);
 }
 
-
-.entry:hover {
-    box-shadow: 0 22px 42px rgba(44, 57, 54, 0.16);
-    transform: translateY(-3px);
-    border-color: rgba(var(--theme-primary-rgb), 0.3);
+.entry:first-child {
+    border-radius: var(--radius-panel) var(--radius-panel) 0 0;
 }
 
-
-/* left color strip — only shown when entry has source panel or voice */
-.entry-with-strip::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 18px;
-    bottom: 18px;
-    width: 4px;
-    border-radius: 0 4px 4px 0;
-    background: linear-gradient(180deg, var(--theme-primary), var(--theme-accent));
+.entry:last-child {
+    border-bottom-width: 1px;
+    border-radius: 0 0 var(--radius-panel) var(--radius-panel);
 }
 
-.entry-with-strip[data-source-type="dialogue"]::before,
-.entry-with-strip[data-source-type="voice"]::before { background: var(--theme-primary); }
-.entry-with-strip[data-source-type="story"]::before { background: #8a6a3f; }
-.entry-with-strip[data-source-type="quest"]::before { background: #4a7ab5; }
-.entry-with-strip[data-source-type="readable"]::before { background: var(--theme-accent); }
-.entry-with-strip[data-source-type="subtitle"]::before { background: #5c7f58; }
-.entry-with-strip[data-source-type="weapon"]::before,
-.entry-with-strip[data-source-type="reliquary"]::before { background: #7a5cb5; }
-.entry-with-strip[data-source-type="item"]::before,
-.entry-with-strip[data-source-type="material"]::before { background: var(--theme-accent); }
-.entry-with-strip[data-source-type="map"]::before { background: #3f8a6e; }
+.entry:first-child:last-child {
+    border-radius: var(--radius-panel);
+}
 
-.info {
-    font-size: 14px;
+.entry[data-source-type="dialogue"],
+.entry[data-source-type="voice"] { --type-color: var(--type-speech); }
+.entry[data-source-type="quest"] { --type-color: var(--type-quest); }
+.entry[data-source-type="story"],
+.entry[data-source-type="readable"] { --type-color: var(--type-book); }
+.entry[data-source-type="subtitle"],
+.entry[data-source-type="map"] { --type-color: var(--type-subtitle); }
+.entry[data-source-type="weapon"],
+.entry[data-source-type="reliquary"] { --type-color: var(--type-gear); }
+
+.entryHead {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 10px;
-}
-
-.language-label {
-    display: inline-flex;
-    align-items: center;
-    min-height: 28px;
-    padding: 0 11px;
-    border-radius: 999px;
-    font-weight: 600;
-    font-size: 12px;
-    line-height: 1.2;
-    color: var(--theme-text-muted);
-    background: rgba(183, 140, 79, 0.12);
-}
-
-.translateActions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-
-.voice-buttons {
-    display: inline-flex;
-    gap: 6px;
-}
-
-.copyButton {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border-radius: 50%;
-    border: 1px solid var(--theme-border);
-    background: var(--theme-input);
-    color: var(--theme-text-muted);
-    font-size: 13px;
-    cursor: pointer;
-    transition: all 0.18s ease;
-    line-height: 1;
-    box-shadow: 0 4px 12px rgba(44, 57, 54, 0.06);
-}
-
-.copyButton i {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 14px;
-    height: 14px;
-    line-height: 1;
-}
-
-.copyButton:hover {
-    color: var(--theme-accent);
-    border-color: var(--theme-accent);
-    background: var(--theme-accent-soft);
-    transform: scale(1.08);
-}
-
-.copyButton:focus-visible {
-    outline: none;
-    color: var(--theme-accent);
-    border-color: var(--theme-accent);
-    background: var(--theme-accent-soft);
-    box-shadow: 0 0 0 3px rgba(var(--theme-primary-rgb), 0.18);
-}
-
-.sourcePanel {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    margin: -20px -20px 16px;
-    padding: 12px 14px 12px 28px;
-    background: rgba(47, 105, 101, 0.05);
-    border-bottom: 1px solid rgba(190, 164, 124, 0.18);
-}
-
-
-.sourceText {
-    flex: 1;
-    min-width: 0;
+    gap: 2px 12px;
+    min-height: 44px;
+    padding: 6px 20px;
+    background: var(--sunken);
+    font-size: 0.875rem;
 }
 
 .sourceType {
     display: inline-flex;
     align-items: center;
-    justify-content: center;
-    min-height: 28px;
-    padding: 0 11px;
-    border-radius: 999px;
-    background: rgba(183, 140, 79, 0.12);
-    color: var(--theme-accent);
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 1.2;
+    gap: 8px;
+    color: var(--ink-2);
     white-space: nowrap;
-    flex-shrink: 0;
-    align-self: flex-start;
 }
 
-.entry[data-source-type="dialogue"] .sourceType,
-.entry[data-source-type="voice"] .sourceType {
-    background: rgba(47, 105, 101, 0.12);
-    color: var(--theme-primary);
+.sourceType::before {
+    content: "";
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    background: var(--type-color);
 }
-.entry[data-source-type="story"] .sourceType {
-    background: rgba(138, 106, 63, 0.12);
-    color: #8a6a3f;
-}
-.entry[data-source-type="quest"] .sourceType {
-    background: rgba(74, 122, 181, 0.12);
-    color: #4a7ab5;
-}
-.entry[data-source-type="weapon"] .sourceType,
-.entry[data-source-type="reliquary"] .sourceType {
-    background: rgba(122, 92, 181, 0.12);
-    color: #7a5cb5;
-}
-.entry[data-source-type="subtitle"] .sourceType {
-    background: rgba(92, 127, 88, 0.12);
-    color: #5c7f58;
-}
-.entry[data-source-type="map"] .sourceType {
-    background: rgba(63, 138, 110, 0.12);
-    color: #3f8a6e;
-}
-
 
 .sourceTitle {
-    font-size: 13px;
+    color: var(--ink);
     font-weight: 600;
-    color: var(--theme-text);
-    line-height: 1.4;
-}
-
-.sourceTitle:deep(p),
-.sourceSubtitle:deep(p) {
-    margin: 0;
+    overflow-wrap: anywhere;
 }
 
 .sourceSubtitle {
-    margin-top: 4px;
-    color: var(--theme-text-muted);
-    font-size: 13px;
-}
-
-.sourceActions {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    flex-shrink: 0;
-}
-
-.source-detail-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    min-height: 28px;
-    padding: 0 12px;
-    border-radius: 999px;
-    border: 1px solid var(--theme-border);
-    background: transparent;
-    color: var(--theme-text-muted);
-    font-size: 0.75rem;
-    cursor: pointer;
-    transition: all 0.18s ease;
-    white-space: nowrap;
-}
-
-.source-detail-btn:hover {
-    border-color: var(--theme-primary);
-    color: var(--theme-primary);
-    background: var(--theme-primary-soft);
-}
-
-.sourceDetailArrow {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 12px;
-    line-height: 1;
+    color: var(--ink-3);
+    overflow-wrap: anywhere;
 }
 
 .sourceCount {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 28px;
-    padding: 0 11px;
-    border-radius: 999px;
-    font-size: 12px;
-    line-height: 1.2;
-    color: var(--theme-text-muted);
-    background: rgba(47, 105, 101, 0.06);
+    color: var(--ink-3);
 }
 
-.entryMetaRow {
+.sourceDetail {
+    min-height: 32px;
+    margin-left: auto;
+    color: var(--accent);
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.sourceDetail:hover {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+}
+
+.renditions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+    overflow: hidden;
+}
+
+/* 四种语言排成两行两列，避免三加一 */
+.renditions.isPaired {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+}
+
+.rendition {
+    min-width: 0;
+    padding: 10px 20px 16px;
+    /* 分隔线画在格子外侧，随列数自动变成竖线或横线 */
+    box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line);
+}
+
+.renditionHead {
+    display: flex;
+    align-items: center;
+    min-height: 32px;
+    margin-right: -8px;
+}
+
+.languageName {
+    margin-right: auto;
+    color: var(--ink-3);
+    font-size: 0.8125rem;
+}
+
+.voiceButtons {
+    display: inline-flex;
+}
+
+.renditionText {
+    max-width: 44em;
+    color: var(--ink);
+    font-size: 1.0625rem;
+    line-height: 1.75;
+    overflow-wrap: anywhere;
+}
+
+.entryFoot {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
-    margin: 0 0 8px 8px;
-}
-
-.hashTag {
-    display: inline-flex;
     align-items: center;
-    justify-content: center;
-    min-height: 28px;
-    padding: 0 11px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 500;
-    line-height: 1.2;
-    border: 1px solid rgba(183, 140, 79, 0.28);
-    color: var(--theme-accent);
-    background: rgba(183, 140, 79, 0.08);
-}
-
-.versionTags {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-    margin: 14px 0 4px 8px;
-}
-
-.versionTag {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 28px;
-    padding: 0 11px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 500;
-    line-height: 1.2;
-    border: 1px solid var(--theme-border);
-    color: var(--theme-text-muted);
-    background: transparent;
-}
-
-.versionTag.created {
-    border-color: rgba(92, 127, 88, 0.35);
-    color: #5c7f58;
-}
-
-.versionTag.updated {
-    border-color: rgba(74, 122, 181, 0.35);
-    color: #4a7ab5;
-}
-
-
-.translate :deep(p) {
-    margin: 0;
+    gap: 2px 18px;
+    padding: 0 20px 12px;
 }
 
 @media (max-width: 680px) {
-    .entry {
-        padding: 14px 14px 12px;
-        margin-bottom: 10px;
+    .entryHead {
+        padding: 6px 14px;
     }
 
-    .sourcePanel {
-        margin: -14px -14px 12px;
-        padding: 10px 12px 10px 22px;
+    .rendition {
+        padding: 6px 14px 12px;
     }
 
-    .info {
-        flex-wrap: wrap;
-        gap: 6px;
+    .renditionText {
+        font-size: 1rem;
     }
 
-    .versionTags {
-        margin: 10px 0 2px 8px;
+    .entryFoot {
+        padding: 0 14px 10px;
     }
-}
-</style>
-
-<style>
-/* Dark-mode overrides — unscoped to avoid Vue scoped CSS :global() compilation bug */
-[data-theme="dark"] .translate + .translate {
-    border-top-color: var(--theme-border);
-}
-[data-theme="dark"] .entry {
-    background: linear-gradient(180deg, rgba(30, 40, 37, 0.98), rgba(24, 34, 31, 0.94));
-    border-color: var(--theme-border);
-    box-shadow: 0 12px 26px rgba(0, 0, 0, 0.14);
-}
-[data-theme="dark"] .entry:hover {
-    box-shadow: 0 22px 42px rgba(0, 0, 0, 0.3);
-    background: rgba(42, 56, 52, 0.96);
-}
-[data-theme="dark"] .language-label {
-    background: rgba(212, 168, 98, 0.12);
-}
-[data-theme="dark"] .copyButton {
-    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.18);
-}
-[data-theme="dark"] .copyButton:hover,
-[data-theme="dark"] .copyButton:focus-visible {
-    background: rgba(212, 168, 98, 0.14);
-}
-[data-theme="dark"] .sourcePanel {
-    background: rgba(74, 154, 149, 0.07);
-    border-bottom-color: rgba(74, 154, 149, 0.14);
-}
-[data-theme="dark"] .sourceCount {
-    background: rgba(74, 154, 149, 0.08);
-}
-[data-theme="dark"] .hashTag {
-    border-color: rgba(212, 168, 98, 0.26);
-    background: rgba(212, 168, 98, 0.1);
-    color: #d2b07d;
-}
-[data-theme="dark"] .sourceType {
-    background: rgba(183, 140, 79, 0.18);
-}
-[data-theme="dark"] .entry[data-source-type="dialogue"] .sourceType,
-[data-theme="dark"] .entry[data-source-type="voice"] .sourceType {
-    background: rgba(74, 154, 149, 0.18);
-}
-[data-theme="dark"] .entry[data-source-type="story"] .sourceType {
-    background: rgba(138, 106, 63, 0.18);
-    color: #d2b07d;
-}
-[data-theme="dark"] .entry[data-source-type="quest"] .sourceType {
-    background: rgba(74, 122, 181, 0.18);
-    color: #6a9fd4;
-}
-[data-theme="dark"] .entry[data-source-type="weapon"] .sourceType,
-[data-theme="dark"] .entry[data-source-type="reliquary"] .sourceType {
-    background: rgba(122, 92, 181, 0.18);
-    color: #9a7ed4;
-}
-[data-theme="dark"] .entry[data-source-type="subtitle"] .sourceType {
-    background: rgba(92, 127, 88, 0.18);
-    color: #7aa075;
-}
-[data-theme="dark"] .entry[data-source-type="map"] .sourceType {
-    background: rgba(104, 181, 151, 0.18);
-    color: #68b597;
-}
-[data-theme="dark"] .versionTag.created {
-    color: var(--theme-success);
-}
-[data-theme="dark"] .versionTag.updated {
-    color: #6aa0d8;
-    border-color: rgba(74, 122, 181, 0.35);
 }
 </style>

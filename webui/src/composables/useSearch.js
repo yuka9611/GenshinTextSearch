@@ -4,7 +4,7 @@ import useLanguage from '@/composables/useLanguage'
 import useVersion from '@/composables/useVersion'
 import { matchVersionFilters } from '@/utils/versionFilters'
 
-const useSearch = () => {
+const useSearch = ({ resultLanguagesFor = () => undefined } = {}) => {
   const { selectedInputLanguage, supportedInputLanguage, loadLanguages } = useLanguage()
   const {
     versionOptions,
@@ -138,6 +138,7 @@ const useSearch = () => {
           signal: controller.signal,
           entryStatus: params.entryStatus,
           removedVersion: params.removedVersion,
+          resultLanguages: resultLanguagesFor(params.langCode),
         },
       )).json
       if (requestId !== activeRequestId) return

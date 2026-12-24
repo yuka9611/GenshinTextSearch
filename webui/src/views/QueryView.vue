@@ -1,11 +1,14 @@
 <template>
     <div class="viewWrapper">
-        <div class="stickySearchSection">
-            <h1 class="pageTitle">关键词搜索</h1>
-            <div class="helpText">
-                <p>支持关键词、说话人、来源类别、语音存在性、创建版本、更新版本组合筛选。</p>
-                <p>当关键词留空时，只要填写了说话人、来源类别或版本也可以查询。</p>
+        <header class="viewHead">
+            <div>
+                <h1 class="pageTitle">文本搜索</h1>
+                <p class="helpText">关键词可以留空，只按说话人、来源或版本查找。</p>
             </div>
+            <PageLanguageSelect :languages="pageLanguages" @change="setPageLanguages" />
+        </header>
+
+        <div class="stickySearchSection">
             <SearchBar
                 v-model:keyword="keyword"
                 v-model:selectedLanguage="selectedInputLanguage"
@@ -19,8 +22,7 @@
                     <span class="filterLabel">说话人</span>
                     <el-input
                         v-model="speakerKeyword"
-                        placeholder="角色名..."
-                        class="speakerInput"
+                        placeholder="不限"
                         @keydown.enter="onSearchEnter($event, handleSearch)"
                         clearable
                     />
@@ -30,22 +32,19 @@
                     <span class="filterLabel">语音</span>
                     <el-select
                         v-model="voiceFilter"
-                        class="voiceFilter"
-                        placeholder="语音筛选"
                         @change="handleSearch"
                     >
-                        <el-option label="全部(语音)" value="all" />
+                        <el-option label="不限" value="all" />
                         <el-option label="有语音" value="with" />
                         <el-option label="无语音" value="without" />
                     </el-select>
                 </div>
 
                 <div class="filterItem">
-                    <span class="filterLabel">来源类型</span>
+                    <span class="filterLabel">来源</span>
                     <el-select
                         v-model="sourceTypeFilter"
-                        class="sourceFilter"
-                        placeholder="来源类别"
+                        placeholder="不限"
                         clearable
                         @change="handleSearch"
                     >
@@ -82,27 +81,37 @@
 
         <div v-if="totalCount > 0" class="resultSummary">
             <span class="resultCount">
-                搜索 "<strong>{{ keywordLast || '全部' }}</strong>" 共 <strong>{{ totalCount }}</strong> 条结果
+                <template v-if="keywordLast"><strong>“{{ keywordLast }}”</strong> </template>共 <strong>{{ totalCount }}</strong> 条结果
             </span>
         </div>
 
-        <div v-if="isLoading" class="loading-container">
+        <div v-if="isLoading" class="loadingArea">
             <el-skeleton :rows="5" animated />
         </div>
 
-        <div v-else-if="hasSearched && queryResult.length === 0 && totalCount === 0" class="no-results">
-            <el-empty description="未找到结果" />
+        <div v-else-if="hasSearched && queryResult.length === 0 && totalCount === 0" class="noResults">
+            <el-empty description="没有找到文本。换个说法，或减少筛选条件再试。" />
         </div>
+
+        <section v-else-if="!hasSearched && !restoringHistory" class="startPanel">
+            <h2>从一句台词开始</h2>
+            <p>用空格隔开多个词，会查找同时包含这些词的文本。</p>
+            <ul>
+                <li v-for="example in examples" :key="example">
+                    <button type="button" @click="searchExample(example)">{{ example }}</button>
+                </li>
+            </ul>
+        </section>
 
         <div v-else>
             <TranslateDisplay
                 v-for="translate in queryResult"
                 :key="`${translate.hash}-${translate.origin || ''}`"
                 :translate-obj="translate"
-                class="translate textResultItem"
                 @onVoicePlay="onVoicePlay"
                 :keyword="keywordLast"
                 :search-lang="searchLangLast"
+                :languages="chosenLanguages"
             />
         </div>
 
@@ -119,12 +128,12 @@
         />
     </div>
 
-    <div class="viewWrapper pageShell pageShell--compact voicePlayerContainer audioDock" v-show="showPlayer && queryResult.length > 0">
-        <span class="hideIcon audioDockClose" @click="onHidePlayerButtonClicked">
+    <div class="audioDock" v-show="showPlayer && audio.length > 0">
+        <button type="button" class="iconButton audioDockClose" aria-label="收起播放器" @click="onHidePlayerButtonClicked">
             <el-icon>
                 <Close />
             </el-icon>
-        </span>
+        </button>
 
         <AudioPlayer
             ref="voicePlayer"
@@ -137,7 +146,7 @@
         />
     </div>
 
-    <div class="showPlayerButton audioDockToggle" @click="onShowPlayerButtonClicked" v-show="!showPlayer && queryResult.length > 0">
+    <div class="showPlayerButton audioDockToggle" @click="onShowPlayerButtonClicked" v-show="!showPlayer && audio.length > 0">
         <i class="fi fi-sr-waveform-path"></i>
     </div>
 </template>
@@ -153,11 +162,11 @@ import VersionFilter from '@/components/VersionFilter.vue'
 import ActiveFilterTags from '@/components/ActiveFilterTags.vue'
 import EntryHistoryControls from '@/components/EntryHistoryControls.vue'
 import useSearch from '@/composables/useSearch'
+import usePageLanguages from '@/composables/usePageLanguages'
+import PageLanguageSelect from '@/components/PageLanguageSelect.vue'
 import useAudioPlayer from '@/composables/useAudioPlayer'
 import useDisplayPreferenceRefresh from '@/composables/useDisplayPreferenceRefresh'
 import useSearchHistoryReplay from '@/composables/useSearchHistoryReplay'
-
-
 
 // 使用搜索组合式API
 const {
@@ -185,7 +194,12 @@ const {
   searchReady,
   onQueryButtonClicked,
   goToPage
-} = useSearch()
+} = useSearch({ resultLanguagesFor: (langCode) => requestLanguages(langCode) })
+
+const { chosenLanguages, pageLanguages, setPageLanguages, requestLanguages } = usePageLanguages(
+  'text',
+  () => { if (hasSearched.value) goToPage(currentPage.value) },
+)
 
 const hasSearched = ref(false)
 
@@ -232,6 +246,14 @@ const handleSearch = async () => {
   if (restoringHistory.value) return
   hasSearched.value = true
   await onQueryButtonClicked()
+}
+
+const examples = ['欲买桂花同载酒', '以普遍理性而论', '风起地 大树']
+
+const searchExample = (example) => {
+  selectedInputLanguage.value = '1'
+  keyword.value = example
+  handleSearch()
 }
 
 useDisplayPreferenceRefresh(handleSearch, () => hasSearched.value)
@@ -290,60 +312,43 @@ const { restoringHistory } = useSearchHistoryReplay({
 </script>
 
 <style scoped>
-.languageSelector {
-    width: 120px;
+.startPanel {
+    padding: clamp(24px, 9vh, 96px) 0;
 }
 
-.languageSelector:deep(input) {
-    text-align: center;
+.startPanel h2 {
+    font-size: 1.125rem;
+    font-weight: 600;
 }
 
-.speakerInput {
-    width: 100%;
-    min-width: 0;
-    margin-top: 0;
+.startPanel p {
+    margin: 2px 0 14px;
+    color: var(--ink-2);
 }
 
-.voiceFilter,
-.sourceFilter {
-    width: 100%;
-    min-width: 0;
-    margin-top: 0;
-    margin-left: 0;
+.startPanel ul {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    list-style: none;
 }
 
-:deep(.versionFilterGroup) {
-    grid-column: span 2;
+/* 示例用命中高亮的样子呈现，预告结果里的标记方式 */
+.startPanel button {
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: var(--mark-bg);
+    color: var(--mark-ink);
+    font-size: clamp(1.25rem, 2.6vw, 1.75rem);
+    font-weight: 500;
+    line-height: 1.5;
+    text-align: left;
 }
 
-.loading-container {
-    padding: 12px 0;
-}
-
-.no-results {
-    padding: 16px 0 8px;
-    text-align: center;
-}
-
-@media (max-width: 680px) {
-    :deep(.versionFilterGroup) {
-        grid-column: span 2;
-    }
-
-    .activeFilters {
-        margin-top: 8px;
-    }
-
-    .resultPagination {
-        flex-wrap: wrap;
-    }
-
-    .loading-container {
-        padding: 15px 0;
-    }
-
-    .no-results {
-        padding: 30px 0;
-    }
+.startPanel button:hover {
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 6px;
 }
 </style>

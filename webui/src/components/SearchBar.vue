@@ -16,20 +16,21 @@
             </el-select>
           </template>
         </el-input>
-        <button class="searchBtn" @click="onSearch">
-          <i class="fi fi-rr-search"></i>
+        <button type="button" class="searchBtn" aria-label="搜索" @click="onSearch">
+          <i class="fi fi-rr-search" aria-hidden="true"></i>
           <span>搜索</span>
         </button>
       </div>
     </div>
     <div v-if="historyList.length > 0" class="searchHistory">
-      <span class="historyLabel">最近搜索:</span>
-      <span
+      <span class="historyLabel">最近</span>
+      <button
         v-for="(item, index) in historyList"
         :key="index"
+        type="button"
         class="historyTag"
         @click="onHistoryClick(item)"
-      >{{ item }}</span>
+      >{{ item }}</button>
     </div>
   </div>
 </template>
@@ -143,212 +144,143 @@ const onSearch = () => {
 
 <style scoped>
 .searchBlock {
-  margin-bottom: 16px;
-}
-
-.searchBar {
-  --search-control-height: 40px;
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  box-sizing: border-box;
+  --search-control-height: 46px;
+  margin-bottom: 10px;
 }
 
 .searchMainRow {
   display: flex;
-  align-items: stretch;
-  gap: 12px;
   min-width: 0;
-}
-
-.searchMainRow :deep(.input-with-select) {
-  --el-input-height: var(--search-control-height);
-  flex: 1 1 0;
-  display: flex;
-  min-width: 0;
-  border: 1px solid var(--search-section-border);
-  border-radius: 16px;
-  background: var(--search-section-input-bg);
-  overflow: hidden;
-  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
-}
-
-.searchMainRow :deep(.input-with-select:hover) {
-  border-color: var(--search-section-border-hover);
-}
-
-.searchMainRow :deep(.input-with-select:focus-within) {
-  border-color: var(--search-section-border-focus);
-  box-shadow: 0 0 0 4px var(--search-section-focus-ring);
-}
-
-.searchMainRow :deep(.input-with-select .el-input-group__prepend) {
-  display: inline-flex;
-  align-items: stretch;
-  border-radius: 0;
-  border: none;
-  border-right: 1px solid var(--search-section-border);
-  background: var(--search-section-highlight-bg);
-  box-shadow: none;
-}
-
-.searchMainRow :deep(.input-with-select .el-input-group__prepend .el-select),
-.searchMainRow :deep(.input-with-select .el-input-group__prepend .el-input),
-.searchMainRow :deep(.input-with-select .el-input__wrapper),
-.searchMainRow :deep(.input-with-select .el-select .el-input__wrapper),
-.searchMainRow :deep(.input-with-select .el-select__wrapper) {
-  min-height: var(--search-control-height);
   height: var(--search-control-height);
+  border: 1.5px solid var(--ink-3);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.searchMainRow :deep(.input-with-select .el-input__wrapper),
-.searchMainRow :deep(.input-with-select .el-select__wrapper) {
-  border-radius: 0;
-  border: none;
+.searchMainRow:focus-within {
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+
+.searchMainRow :deep(.el-input) {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+}
+
+.searchMainRow :deep(.el-input-group__prepend) {
+  padding: 0;
+  background: transparent;
+  box-shadow: 1px 0 0 0 var(--line);
+}
+
+.searchMainRow :deep(.el-input-group__prepend .el-select) {
+  margin: 0;
+}
+
+.searchMainRow :deep(.el-input__wrapper),
+.searchMainRow :deep(.el-select__wrapper) {
+  height: 100%;
+  min-height: 0;
+  padding: 0 14px;
   background: transparent;
   box-shadow: none !important;
 }
 
-.searchMainRow :deep(.input-with-select .el-input__inner) {
-  color: var(--theme-text);
+.searchMainRow > :deep(.el-input > .el-input__wrapper .el-input__inner) {
+  color: var(--ink);
+  font-size: 1.0625rem;
 }
 
-.searchMainRow :deep(.input-with-select .el-input__inner::placeholder) {
-  color: var(--search-section-label-color);
+.languageSelector {
+  width: 128px;
+  height: 100%;
 }
 
 .searchBtn {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: var(--search-control-height);
-  height: var(--search-control-height);
-  padding: 0 24px;
-  border: none;
-  border-radius: 999px;
-  background: linear-gradient(135deg, var(--theme-primary), var(--theme-primary-strong));
-  color: #fff;
-  font-size: 0.8125rem;
+  min-width: 104px;
+  padding: 0 20px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 0.9375rem;
   font-weight: 600;
-  cursor: pointer;
-  box-shadow: 0 8px 20px rgba(47, 105, 101, 0.25);
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
   white-space: nowrap;
-  flex-shrink: 0;
+  transition: background-color 0.15s ease;
 }
 
 .searchBtn:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 12px 28px rgba(47, 105, 101, 0.32);
+  background: var(--accent-strong);
+}
+
+.searchBtn:focus-visible {
+  outline-color: var(--accent-ink);
+  outline-offset: -5px;
 }
 
 .searchBtn .fi {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1;
-}
-
-.languageSelector {
-  width: 120px;
-}
-
-.languageSelector:deep(input) {
-  text-align: center;
-}
-
-:global([data-theme="dark"] .searchMainRow .input-with-select:focus-within) {
-  box-shadow: 0 0 0 4px rgba(74, 154, 149, 0.10);
-}
-
-:global([data-theme="dark"] .searchBtn) {
-  color: #141c1b;
-  box-shadow: 0 8px 20px rgba(74, 154, 149, 0.20);
 }
 
 .searchHistory {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 8px;
+  gap: 2px 14px;
+  margin-top: 6px;
+  overflow: hidden;
+  font-size: 0.8125rem;
 }
 
 .historyLabel {
-  font-size: 0.75rem;
-  color: var(--search-section-label-color);
+  flex: 0 0 auto;
+  color: var(--ink-3);
 }
 
 .historyTag {
-  padding: 3px 10px;
-  border-radius: 999px;
-  background: var(--search-section-muted-bg);
-  color: var(--theme-text-muted);
-  font-size: 0.75rem;
-  cursor: pointer;
-  transition: all 0.15s ease;
-  border: 1px solid transparent;
+  flex: 0 0 auto;
+  max-width: 16em;
+  padding: 2px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
 }
 
 .historyTag:hover {
-  color: var(--theme-primary);
-  border-color: var(--search-section-border-hover);
-  background: var(--theme-primary-soft);
-}
-
-@media (max-width: 860px) {
-  .searchBlock {
-    margin-bottom: 12px;
-  }
-
-  .searchBar {
-    --search-control-height: 40px;
-  }
-
-  .searchMainRow {
-    gap: 8px;
-  }
-
-  .searchBtn {
-    padding: 0 20px;
-  }
-}
-
-@media (max-width: 760px) {
-  .searchBtn {
-    padding: 0 18px;
-  }
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 @media (max-width: 680px) {
   .searchBlock {
-    margin-bottom: 8px;
+    --search-control-height: 44px;
+    margin-bottom: 6px;
   }
 
-  .searchBar {
-    --search-control-height: 38px;
+  .languageSelector {
+    width: 104px;
   }
 
-  .searchMainRow {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .searchMainRow :deep(.input-with-select) {
-    flex-basis: 100%;
+  .searchMainRow :deep(.el-input__wrapper),
+  .searchMainRow :deep(.el-select__wrapper) {
+    padding: 0 10px;
   }
 
   .searchBtn {
-    width: 100%;
-    justify-content: center;
-    border-radius: 8px;
-    padding: 0 16px;
+    min-width: 48px;
+    padding: 0;
   }
 
+  .searchBtn span,
   .searchHistory {
     display: none;
   }

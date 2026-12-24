@@ -52,7 +52,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="entryHistoryControls filterItem">
+  <div class="filterItem">
     <span class="filterLabel">条目状态</span>
     <el-select
       :model-value="localMode"
@@ -63,14 +63,16 @@ onMounted(async () => {
       <el-option label="现存条目" value="current" />
       <el-option label="仅已移除" value="removed" :disabled="!available" />
       <el-option label="全部条目" value="all" :disabled="!available" />
+      <template v-if="metaLoaded && !available" #footer>
+        <span class="historyUnavailable">没有条目历史数据，无法按移除状态筛选</span>
+      </template>
     </el-select>
-    <small v-if="metaLoaded && !available" class="historyUnavailable">
-      历史数据尚不可用，移除筛选暂不可选
-    </small>
+  </div>
+  <div v-if="localMode === 'removed'" class="filterItem">
+    <span class="filterLabel">移除版本</span>
     <el-select
-      v-if="localMode === 'removed'"
       :model-value="localVersion"
-      placeholder="全部移除版本"
+      placeholder="不限"
       aria-label="按移除版本筛选"
       clearable
       filterable
@@ -87,16 +89,8 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.entryHistoryControls {
-  min-width: 180px;
-}
-
-.entryHistoryControls :deep(.el-select) {
-  width: 100%;
-}
-
 .historyUnavailable {
-  color: var(--theme-text-muted);
-  font-size: 12px;
+  color: var(--ink-3);
+  font-size: 0.8125rem;
 }
 </style>

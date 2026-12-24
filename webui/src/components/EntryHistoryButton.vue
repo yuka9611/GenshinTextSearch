@@ -69,12 +69,10 @@ const onPageChange = (nextPage) => loadHistory(nextPage)
 </script>
 
 <template>
-  <el-tag v-if="entryStatus === 'removed' && removedVersion" class="removedTag" size="small" type="danger" effect="plain">
-    已于 {{ removedVersion }} 移除
-  </el-tag>
-  <el-button v-if="entryHistoryId" size="small" text @click="showHistory">历史详情</el-button>
+  <span v-if="entryStatus === 'removed' && removedVersion" class="removedTag">已于 {{ removedVersion }} 移除</span>
+  <el-button v-if="entryHistoryId" class="historyButton" size="small" link @click="showHistory">版本历史</el-button>
 
-  <el-dialog v-model="open" title="条目历史" append-to-body width="min(680px, calc(100vw - 32px))">
+  <el-dialog v-model="open" title="版本历史" append-to-body width="min(680px, calc(100vw - 32px))">
     <div v-if="metadata" class="historyMeta">
       <span v-if="metadata.createdVersion">创建于 {{ metadata.createdVersion }}</span>
       <span v-if="metadata.removedVersion">移除于 {{ metadata.removedVersion }}</span>
@@ -95,9 +93,8 @@ const onPageChange = (nextPage) => loadHistory(nextPage)
         <div v-for="(change, changeIndex) in event.changes || []" :key="`${change.field}-${changeIndex}`" class="historyChange">
           <strong>{{ change.field }}</strong>
           <div class="changeValues">
-            <pre>{{ displayValue(change.before) }}</pre>
-            <span aria-hidden="true">→</span>
-            <pre>{{ displayValue(change.after) }}</pre>
+            <pre class="before">{{ displayValue(change.before) }}</pre>
+            <pre class="after">{{ displayValue(change.after) }}</pre>
           </div>
         </div>
       </section>
@@ -117,62 +114,71 @@ const onPageChange = (nextPage) => loadHistory(nextPage)
 
 <style scoped>
 .removedTag {
-  align-self: flex-start;
-  justify-self: start;
-}
-
-.historyMeta,
-.eventHeading,
-.changeValues {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  flex-wrap: wrap;
+  color: var(--danger);
+  font-size: 0.8125rem;
 }
 
 .historyMeta {
-  margin-bottom: 14px;
-  color: var(--theme-text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin-bottom: 16px;
+  color: var(--ink-2);
 }
 
 .historyEvents {
-  display: grid;
-  gap: 14px;
   max-height: min(65vh, 640px);
   overflow: auto;
 }
 
 .historyEvent {
-  border: 1px solid var(--theme-border);
-  border-radius: 12px;
-  padding: 12px;
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
 }
 
 .eventHeading {
+  display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 10px;
   margin-bottom: 10px;
 }
 
+.eventHeading strong {
+  color: var(--ink);
+  font-size: 1.0625rem;
+  font-weight: 600;
+}
+
 .historyChange + .historyChange {
-  margin-top: 10px;
+  margin-top: 12px;
+}
+
+.historyChange > strong {
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+  font-weight: 500;
 }
 
 .changeValues {
-  margin-top: 5px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 8px;
+  margin-top: 4px;
 }
 
 .changeValues pre {
-  flex: 1 1 220px;
-  min-width: 0;
   max-height: 180px;
+  padding: 10px 12px;
   overflow: auto;
-  margin: 0;
-  padding: 8px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  border-radius: 8px;
-  background: var(--el-fill-color-light);
+  border-radius: var(--radius-control);
+  background: var(--sunken);
+  color: var(--ink);
   font: inherit;
+}
+
+.changeValues .before {
+  color: var(--ink-3);
 }
 </style>

@@ -64,6 +64,7 @@ test('keyword query forwards cancellation options to the HTTP request', async ()
     .replace(/import axios[^\n]+/, 'const axios = {}')
     .replace(/import \{ withCache \}[^\n]+/, 'const withCache = (fn) => fn')
     .replace(/import \{ apiUrl \}[^\n]+/, 'const apiUrl = (url) => url')
+    .replace(/import \{ withResultLanguages \}[^\n]+/, 'const withResultLanguages = (payload) => payload')
   const { default: api } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
   delete globalThis.keywordCancellationRequest
   const signal = new AbortController().signal

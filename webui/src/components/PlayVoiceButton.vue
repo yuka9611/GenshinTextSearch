@@ -93,10 +93,15 @@ defineExpose({ getAudioUrl, scrollTo });
     <el-tooltip :content="tooltipText">
         <span
             ref="icon"
-            class="voiceButtonWrapper"
+            class="iconButton voiceButton"
             :class="{ isDisabled: disabled, isSmall: size === 'small' }"
             role="button"
+            tabindex="0"
+            aria-label="播放语音"
+            :aria-disabled="disabled"
             @click="playVoice"
+            @keydown.enter.prevent="playVoice"
+            @keydown.space.prevent="playVoice"
         >
             <i class="fi fi-rr-play"></i>
         </span>
@@ -104,68 +109,18 @@ defineExpose({ getAudioUrl, scrollTo });
 </template>
 
 <style scoped>
-.voiceButtonWrapper {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    background: var(--voice-button-bg);
-    border: 1px solid var(--voice-button-border);
-    color: var(--voice-button-color);
+.voiceButton {
     cursor: pointer;
-    position: relative;
-    overflow: hidden;
-    box-shadow: var(--voice-button-shadow);
-    transition: transform 0.15s ease, background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.voiceButtonWrapper .fi {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    height: 100%;
-    font-size: 13px;
-    line-height: 1;
-}
-
-.voiceButtonWrapper::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: 50%;
-    background: var(--voice-button-ripple);
-    transform: scale(0);
-    transition: transform 0.4s ease;
-}
-
-.voiceButtonWrapper:active::after {
-    transform: scale(2.5);
-    transition-duration: 0s;
-}
-
-.voiceButtonWrapper:not(.isDisabled):hover {
-    background: var(--voice-button-hover-bg);
-    border-color: var(--voice-button-hover-border);
-    color: var(--voice-button-hover-color);
-    box-shadow: var(--voice-button-hover-shadow);
-    transform: scale(1.08);
-}
-
-.voiceButtonWrapper.isSmall {
+.voiceButton.isSmall {
     width: 28px;
     height: 28px;
+    font-size: 12px;
 }
 
-.voiceButtonWrapper.isSmall .fi {
-    font-size: 11px;
-}
-
-.voiceButtonWrapper.isDisabled {
+.voiceButton.isDisabled {
     opacity: 0.45;
     cursor: not-allowed;
-    box-shadow: none;
 }
 </style>

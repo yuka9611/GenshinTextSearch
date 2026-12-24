@@ -1,11 +1,10 @@
 <template>
-  <el-popover placement="bottom-end" :width="300" trigger="click" popper-class="accountPopover">
+  <el-popover placement="top-start" :width="300" trigger="click" popper-class="accountPopover">
     <template #reference>
-      <button class="accountButton" :title="accountTitle">
+      <button type="button" class="accountButton" :title="accountTitle" :aria-label="accountLabel">
         <img v-if="avatarUrl" :src="avatarUrl" alt="" class="accountAvatar" referrerpolicy="no-referrer" />
         <i v-else class="fi fi-rr-user"></i>
         <span class="accountLabel">{{ accountLabel }}</span>
-        <i class="fi fi-rr-angle-small-down accountChevron"></i>
       </button>
     </template>
 
@@ -97,28 +96,27 @@ const goToHistory = () => router.push('/history')
 
 <style scoped>
 .accountButton {
-  min-width: 124px;
+  flex: 1 1 0;
+  min-width: 0;
   height: 38px;
-  padding: 0 12px;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.94);
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  color: var(--rail-ink-2);
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
-  cursor: pointer;
-  font: inherit;
-  font-size: 13px;
-  transition: background 0.15s ease, transform 0.15s ease;
+  gap: 10px;
+  font-size: 0.875rem;
 }
 
-.accountButton:hover,
-.accountButton:focus-visible {
-  background: rgba(255, 255, 255, 0.16);
-  transform: translateY(-1px);
-  outline: none;
+.accountButton .fi {
+  display: inline-flex;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.accountButton:hover {
+  background: var(--rail-raised);
+  color: var(--rail-ink);
 }
 
 .accountAvatar {
@@ -129,15 +127,9 @@ const goToHistory = () => router.push('/history')
 }
 
 .accountLabel {
-  max-width: 132px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.accountChevron {
-  font-size: 12px;
-  opacity: 0.72;
 }
 
 .accountPanel {
@@ -150,12 +142,12 @@ const goToHistory = () => router.push('/history')
   display: flex;
   flex-direction: column;
   gap: 5px;
-  color: var(--theme-text);
+  color: var(--ink);
 }
 
 .accountIntro span,
 .accountHint {
-  color: var(--theme-text-muted);
+  color: var(--ink-2);
   font-size: 12px;
   line-height: 1.55;
 }
@@ -165,7 +157,7 @@ const goToHistory = () => router.push('/history')
   align-items: center;
   gap: 12px;
   padding-bottom: 10px;
-  border-bottom: 1px solid var(--theme-border);
+  border-bottom: 1px solid var(--line);
 }
 
 .accountPanelAvatar {
@@ -179,12 +171,12 @@ const goToHistory = () => router.push('/history')
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: rgba(47, 105, 101, 0.1);
-  color: var(--theme-primary);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .accountName {
-  color: var(--theme-ink);
+  color: var(--ink);
   font-weight: 700;
   margin-bottom: 2px;
 }
@@ -209,18 +201,19 @@ const goToHistory = () => router.push('/history')
 
 .accountWarning {
   margin: 0;
-  color: var(--el-color-warning-dark-2);
+  color: var(--warning);
   font-size: 12px;
 }
 
-@media (max-width: 680px) {
+@media (max-width: 860px) {
   .accountButton {
-    min-width: 38px;
+    flex: 0 0 38px;
     width: 38px;
     padding: 0;
+    justify-content: center;
   }
-  .accountLabel,
-  .accountChevron {
+
+  .accountLabel {
     display: none;
   }
 }

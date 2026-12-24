@@ -19,8 +19,8 @@ import useSearchHistoryReplay from '@/composables/useSearchHistoryReplay'
 const router = useRouter()
 
 const uiText = {
-  pageTitle: '任务 / 阅读物搜索',
-  helpText: '输入任务名称、阅读物标题或版本号，支持仅按版本筛选；搜索结果可直接跳转到详情页面。',
+  pageTitle: '任务与阅读物搜索',
+  helpText: '按名称查找，或只按版本筛选。',
   questSearchPlaceholder: '输入任务名称或版本',
   readableSearchPlaceholder: '输入阅读物标题或版本',
   searchLanguage: '搜索语言',
@@ -32,7 +32,7 @@ const uiText = {
   readableSummary: '搜索耗时: {time}ms，阅读物 {count} 条',
   createdVersion: '创建版本',
   updatedVersion: '更新版本',
-  speakerKeyword: '出场角色（可选）',
+  speakerKeyword: '出场角色',
   modeQuest: '任务',
   modeReadable: '阅读物',
   questResults: '任务结果',
@@ -330,16 +330,18 @@ const { restoringHistory } = useSearchHistoryReplay({
 
 <template>
   <div class="viewWrapper">
-    <div class="stickySearchSection">
-      <h1 class="pageTitle">{{ uiText.pageTitle }}</h1>
-      <p class="helpText">{{ uiText.helpText }}</p>
-      <div class="filterTopRow">
-        <el-radio-group v-model="mode" size="large" class="modeSwitch">
-          <el-radio-button label="quest">{{ uiText.modeQuest }}</el-radio-button>
-          <el-radio-button label="readable">{{ uiText.modeReadable }}</el-radio-button>
-        </el-radio-group>
+    <header class="viewHead">
+      <div>
+        <h1 class="pageTitle">{{ uiText.pageTitle }}</h1>
+        <p class="helpText">{{ uiText.helpText }}</p>
       </div>
+      <el-radio-group v-model="mode" aria-label="搜索范围">
+        <el-radio-button value="quest">{{ uiText.modeQuest }}</el-radio-button>
+        <el-radio-button value="readable">{{ uiText.modeReadable }}</el-radio-button>
+      </el-radio-group>
+    </header>
 
+    <div class="stickySearchSection">
       <SearchBar
         v-model:keyword="keyword"
         v-model:selectedLanguage="selectedInputLanguage"
@@ -355,16 +357,21 @@ const { restoringHistory } = useSearchHistoryReplay({
           <span class="filterLabel">{{ uiText.speakerKeyword }}</span>
           <el-input
             v-model="speakerKeyword"
-            :placeholder="uiText.speakerKeyword"
-            class="speakerInput"
+            placeholder="不限"
             clearable
             @keydown.enter="onSearchEnter($event, onSearchClicked)"
           />
         </div>
         <div class="filterItem">
           <span class="filterLabel">{{ uiText.createdVersion }}</span>
-          <el-select v-model="createdVersionFilter" :placeholder="uiText.createdVersion" clearable filterable>
+          <el-select v-model="createdVersionFilter" placeholder="不限" clearable filterable>
             <el-option v-for="version in createdVersionOptions" :key="`created-${version}`" :label="version" :value="version" />
+          </el-select>
+        </div>
+        <div class="filterItem">
+          <span class="filterLabel">{{ uiText.updatedVersion }}</span>
+          <el-select v-model="updatedVersionFilter" placeholder="不限" clearable filterable>
+            <el-option v-for="version in updatedVersionOptions" :key="`updated-${version}`" :label="version" :value="version" />
           </el-select>
         </div>
         <EntryHistoryControls
@@ -372,15 +379,9 @@ const { restoringHistory } = useSearchHistoryReplay({
           v-model:removedVersion="removedVersionFilter"
           @change="onSearchClicked"
         />
-        <div class="filterItem">
-          <span class="filterLabel">{{ uiText.updatedVersion }}</span>
-          <el-select v-model="updatedVersionFilter" :placeholder="uiText.updatedVersion" clearable filterable>
-            <el-option v-for="version in updatedVersionOptions" :key="`updated-${version}`" :label="version" :value="version" />
-          </el-select>
-        </div>
         <div v-if="showQuestSpecificFilters" class="filterItem">
           <span class="filterLabel">{{ uiText.category }}</span>
-          <el-select v-model="questSourceTypeFilter" placeholder="任务类别" clearable>
+          <el-select v-model="questSourceTypeFilter" placeholder="不限" clearable>
             <el-option
               v-for="option in questSourceTypeOptions"
               :key="`quest-type-${option.value || 'all'}`"
@@ -391,7 +392,7 @@ const { restoringHistory } = useSearchHistoryReplay({
         </div>
         <div v-if="showReadableSpecificFilters" class="filterItem">
           <span class="filterLabel">{{ uiText.readableCategory }}</span>
-          <el-select v-model="readableCategoryFilter" :placeholder="uiText.readableCategory" clearable>
+          <el-select v-model="readableCategoryFilter" placeholder="不限" clearable>
             <el-option
               v-for="option in readableCategoryOptions"
               :key="`readable-type-${option.value || 'all'}`"
@@ -423,20 +424,22 @@ const { restoringHistory } = useSearchHistoryReplay({
             <div v-if="quest.contentPreview" class="cardPreview">
               <StylizedText :text="quest.contentPreview" :keyword="keywordLast" />
             </div>
-            <div v-if="quest.chapterName" class="cardMeta cardMetaText">{{ uiText.chapter }}: {{ quest.chapterName }}</div>
-            <div class="cardMeta cardMetaText">{{ uiText.questId }}: {{ quest.questId }}</div>
+            <div v-if="quest.chapterName" class="cardMeta cardMetaText">{{ uiText.chapter }} {{ quest.chapterName }}</div>
+            <div class="cardMeta cardMetaText">{{ uiText.questId }} {{ quest.questId }}</div>
             <div class="versionTags tagRow">
               <el-tag v-if="quest.sourceTypeLabel" size="small" effect="plain" type="success">{{ quest.sourceTypeLabel }}</el-tag>
-              <span class="versionTag created">✦ {{ uiText.created }}: {{ displayVersion(quest, 'created') }}</span>
-              <span v-if="showUpdatedVersionTag(quest)" class="versionTag updated">↻ {{ uiText.updated }}: {{ displayVersion(quest, 'updated') }}</span>
+              <span class="versionTag">{{ uiText.created }} {{ displayVersion(quest, 'created') }}</span>
+              <span v-if="showUpdatedVersionTag(quest)" class="versionTag">{{ uiText.updated }} {{ displayVersion(quest, 'updated') }}</span>
             </div>
-            <el-button v-if="quest.entryStatus !== 'removed'" size="small" type="primary" @click="gotoQuest(quest.questId)">{{ uiText.viewDetails }}</el-button>
-            <EntryHistoryButton
-              :entryHistoryId="quest.entryHistoryId"
-              :langCode="selectedInputLanguage"
-              :entryStatus="quest.entryStatus"
-              :removedVersion="quest.removedVersion"
-            />
+            <div class="cardActions">
+              <el-button v-if="quest.entryStatus !== 'removed'" size="small" type="primary" @click="gotoQuest(quest.questId)">{{ uiText.viewDetails }}</el-button>
+              <EntryHistoryButton
+                :entryHistoryId="quest.entryHistoryId"
+                :langCode="selectedInputLanguage"
+                :entryStatus="quest.entryStatus"
+                :removedVersion="quest.removedVersion"
+              />
+            </div>
           </el-card>
         </template>
 
@@ -457,16 +460,18 @@ const { restoringHistory } = useSearchHistoryReplay({
               >
                 {{ getReadableCategoryLabel(readable.readableCategory) }}
               </el-tag>
-              <span class="versionTag created">✦ {{ uiText.created }}: {{ displayVersion(readable, 'created') }}</span>
-              <span v-if="showUpdatedVersionTag(readable)" class="versionTag updated">↻ {{ uiText.updated }}: {{ displayVersion(readable, 'updated') }}</span>
+              <span class="versionTag">{{ uiText.created }} {{ displayVersion(readable, 'created') }}</span>
+              <span v-if="showUpdatedVersionTag(readable)" class="versionTag">{{ uiText.updated }} {{ displayVersion(readable, 'updated') }}</span>
             </div>
-            <el-button v-if="readable.entryStatus !== 'removed'" size="small" type="primary" @click="gotoReadable(readable)">{{ uiText.viewDetails }}</el-button>
-            <EntryHistoryButton
-              :entryHistoryId="readable.entryHistoryId"
-              :langCode="selectedInputLanguage"
-              :entryStatus="readable.entryStatus"
-              :removedVersion="readable.removedVersion"
-            />
+            <div class="cardActions">
+              <el-button v-if="readable.entryStatus !== 'removed'" size="small" type="primary" @click="gotoReadable(readable)">{{ uiText.viewDetails }}</el-button>
+              <EntryHistoryButton
+                :entryHistoryId="readable.entryHistoryId"
+                :langCode="selectedInputLanguage"
+                :entryStatus="readable.entryStatus"
+                :removedVersion="readable.removedVersion"
+              />
+            </div>
           </el-card>
         </template>
       </div>
@@ -475,74 +480,13 @@ const { restoringHistory } = useSearchHistoryReplay({
 </template>
 
 <style scoped>
-.filterTopRow {
-  display: flex;
-  margin-bottom: 10px;
-}
-
-.modeSwitch {
-  display: inline-flex;
-  flex-wrap: wrap;
-}
-
-.modeSwitch:deep(.el-radio-button__inner) {
-  min-width: 96px;
-  background: rgba(255, 251, 244, 0.9);
-  border-color: rgba(190, 164, 124, 0.32);
-  color: var(--theme-text-muted);
-  box-shadow: none;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
-}
-
-.modeSwitch:deep(.el-radio-button__inner:hover) {
-  color: var(--theme-primary);
-}
-
-.modeSwitch:deep(.el-radio-button__original-radio:checked + .el-radio-button__inner) {
-  background: linear-gradient(135deg, var(--theme-primary), var(--theme-primary-strong));
-  border-color: transparent;
-  color: #fff;
-  box-shadow: 0 10px 18px rgba(var(--theme-primary-rgb), 0.18);
-}
-
-.filterBar {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
-.speakerInput {
-  width: 100%;
-  min-width: 0;
-}
-
 .cardPreview {
-  color: var(--theme-text-muted);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.cardPreview:deep(p) {
-  margin: 0;
-}
-
-.cardTitle :deep(p) {
-  margin: 0;
-}
-
-</style>
-
-<style>
-/* Dark-mode overrides for mode switch — unscoped */
-[data-theme="dark"] .modeSwitch .el-radio-button__inner {
-    background: rgba(30, 40, 37, 0.9);
-    border-color: var(--theme-border);
-    color: var(--theme-text-muted);
-}
-[data-theme="dark"] .modeSwitch .el-radio-button__inner:hover {
-    color: var(--theme-primary);
-}
-[data-theme="dark"] .modeSwitch .el-radio-button__original-radio:checked + .el-radio-button__inner {
-    background: linear-gradient(135deg, var(--theme-primary), var(--theme-primary-strong));
-    border-color: transparent;
-    color: #fff;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  line-height: 1.65;
 }
 </style>

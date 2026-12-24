@@ -1,15 +1,18 @@
 <script setup>
+import { langTag } from "@/utils/langTag";
 import global from "@/global/global"
 import api from "@/api/keywordQuery";
 
-import {useRoute} from "vue-router";
-import {onDeactivated, reactive, ref, watch, computed} from "vue";
+import {useRoute, useRouter} from "vue-router";
+import {onBeforeUnmount, onDeactivated, reactive, ref, watch, computed} from "vue";
 import PlayVoiceButton from "@/components/PlayVoiceButton.vue";
 import StylizedText from "@/components/StylizedText.vue";
 import AudioPlayer from "@liripeng/vue-audio-player";
 import {Close, CopyDocument, VideoPlay} from "@element-plus/icons-vue";
 import {ElMessage} from "element-plus";
 import useDisplayPreferenceRefresh from '@/composables/useDisplayPreferenceRefresh'
+import usePageLanguages from '@/composables/usePageLanguages'
+import PageLanguageSelect from '@/components/PageLanguageSelect.vue'
 
 const UI_TEXT = Object.freeze({
     taskText: "任务文本",
@@ -20,6 +23,7 @@ const UI_TEXT = Object.freeze({
     pageTitleReadable: "阅读物内容",
     pageTitleDialogue: "对话内容",
     source: "来源",
+    back: "返回",
     copy: "复制",
     showTextVersion: "显示文本版本",
     total: "共",
@@ -48,6 +52,7 @@ const UI_TEXT = Object.freeze({
 })
 
 const route = useRoute()
+const router = useRouter()
 const keyword = ref("")
 const questName = ref(UI_TEXT.taskText)
 const questInferred = ref(false)
@@ -81,6 +86,13 @@ const currentDialogueId = ref(null)
 
 let playVoiceButtonDict = {}
 let playableDialogueIdList = []
+
+const { chosenLanguages, setPageLanguages } = usePageLanguages('talk', () => {
+    // 只补译文，停留在当前页
+    if (isReadable.value) reloadReadable()
+    else if (route.query.isSubtitle) reloadTalk()
+    else goToPage(currentPage.value)
+})
 
 const toDisplayId = (value) => {
     if (value === null || value === undefined) return null
@@ -219,7 +231,11 @@ const reloadPage = () => {
     reloadTalk(false)
 }
 
+// 只采用最后一次请求的结果，连续切换语言或页面时不会被旧结果覆盖
+let latestRequestId = 0
+
 const reloadDialogueGroup = () => {
+    const requestId = ++latestRequestId
     api.getDialogueGroup(
         route.query.talkId,
         route.query.coopQuestId,
@@ -227,7 +243,9 @@ const reloadDialogueGroup = () => {
         route.query.searchLang,
         currentPage.value,
         pageSize.value,
+        chosenLanguages.value ?? undefined,
     ).then(res => {
+        if (requestId !== latestRequestId) return
         let resJson = res.json
         let talkContents = resJson.contents
         questName.value = talkContents.talkQuestName
@@ -246,8 +264,10 @@ const reloadDialogueGroup = () => {
 
 
 const reloadTalk = (useCurrentPage = true) => {
+    const requestId = ++latestRequestId
     if (route.query.isSubtitle) {
-        api.getSubtitleContext(route.query.fileName, route.query.subtitleId, route.query.searchLang).then(res => {
+        api.getSubtitleContext(route.query.fileName, route.query.subtitleId, route.query.searchLang, chosenLanguages.value ?? undefined).then(res => {
+            if (requestId !== latestRequestId) return
             let resJson = res.json
             let talkContents = resJson.contents
             questName.value = talkContents.talkQuestName
@@ -278,7 +298,9 @@ const reloadTalk = (useCurrentPage = true) => {
         route.query.searchLang,
         useCurrentPage ? currentPage.value : null,
         pageSize.value,
+        chosenLanguages.value ?? undefined,
     ).then(res => {
+        if (requestId !== latestRequestId) return
         let resJson = res.json
         let talkContents = resJson.contents
         questName.value = talkContents.talkQuestName
@@ -298,7 +320,9 @@ const reloadTalk = (useCurrentPage = true) => {
 }
 
 const reloadReadable = () => {
-    api.getReadableContent(route.query.readableId, route.query.fileName, route.query.searchLang).then(res => {
+    const requestId = ++latestRequestId
+    api.getReadableContent(route.query.readableId, route.query.fileName, route.query.searchLang, chosenLanguages.value ?? undefined).then(res => {
+        if (requestId !== latestRequestId) return
         let resJson = res.json
         let readableContents = resJson.contents
         questDescription.value = ""
@@ -316,12 +340,15 @@ const reloadReadable = () => {
 }
 
 const reloadQuest = () => {
+    const requestId = ++latestRequestId
     api.getQuestDialogues(
         route.query.questId,
         route.query.searchLang,
         currentPage.value,
-        pageSize.value
+        pageSize.value,
+        chosenLanguages.value ?? undefined,
     ).then(res => {
+        if (requestId !== latestRequestId) return
         let resJson = res.json
         let talkContents = resJson.contents
         questName.value = talkContents.talkQuestName
@@ -463,6 +490,7 @@ const shouldShowUpdatedVersionTag = (createdTag, createdRaw, updatedTag, updated
 }
 
 const displayLanguages = computed(() => {
+    if (chosenLanguages.value) return chosenLanguages.value
     let langs = [...global.config.resultLanguages]
     let searchLang = parseInt(route.query.searchLang)
     if (!global.runtime.cloudMode && searchLang && !langs.includes(searchLang)) {
@@ -470,6 +498,28 @@ const displayLanguages = computed(() => {
     }
     return langs
 })
+
+// 每种语言至少留出这个宽度才并排，否则改为逐句堆叠
+const SPEAKER_COLUMN_WIDTH = 116
+const VERSION_COLUMN_WIDTH = 110
+const LANGUAGE_COLUMN_MIN_WIDTH = 300
+const dialogueArea = ref(null)
+const dialogueAreaWidth = ref(window.innerWidth)
+const isStacked = computed(() => {
+    const needed = SPEAKER_COLUMN_WIDTH
+        + (showDialogueVersions.value ? VERSION_COLUMN_WIDTH : 0)
+        + displayLanguages.value.length * LANGUAGE_COLUMN_MIN_WIDTH
+    return needed > dialogueAreaWidth.value
+})
+const dialogueAreaObserver = new ResizeObserver(([entry]) => {
+    // 页面被缓存隐藏时宽度为 0，保留上一次的值
+    if (entry.contentRect.width > 0) dialogueAreaWidth.value = entry.contentRect.width
+})
+watch(dialogueArea, (element) => {
+    dialogueAreaObserver.disconnect()
+    if (element) dialogueAreaObserver.observe(element)
+})
+onBeforeUnmount(() => dialogueAreaObserver.disconnect())
 
 const isVoiceAvailableForLang = (entry, langCode) => {
     const availableVoiceLangs = entry?.availableVoiceLangs || []
@@ -489,6 +539,8 @@ const shouldShowVoiceButton = (entry, langCode) => {
 const hasPlayableVoicesForLang = (langCode) => {
     return dialogues.value.some((entry) => isVoiceAvailableForLang(entry, langCode))
 }
+
+const playableLanguages = computed(() => displayLanguages.value.filter(hasPlayableVoicesForLang))
 
 const dialogueGroups = computed(() => {
     if (!dialogues.value || dialogues.value.length === 0) {
@@ -655,8 +707,8 @@ const onPlay = () => {
     currentPlayingIndex.value = voicePlayer.value.currentPlayIndex
     if(autoScroll.value) {
         let dialogueId = playableDialogueIdList[currentPlayingIndex.value]
-        let langCode = Object.getOwnPropertyNames(playVoiceButtonDict)[0]
-        let voiceButton = playVoiceButtonDict[langCode][dialogueId]
+        // 被收起的语言没有按钮，取任意一个仍在页面上的
+        let voiceButton = Object.values(playVoiceButtonDict).map((buttons) => buttons[dialogueId]).find(Boolean)
         voiceButton && voiceButton.scrollTo()
     }
 
@@ -692,65 +744,44 @@ onDeactivated(() => {
 </script>
 
 <template>
-    <div class="viewWrapper detailShell" :class="{ pageShell: isReadable, dialogueView: !isReadable }">
+    <div class="viewWrapper pageShell" :class="{ dialogueView: !isReadable }">
         <div class="detailHero">
             <div class="detailHeroMain">
-                <h1 class="pageTitle">{{ isReadable ? UI_TEXT.pageTitleReadable : UI_TEXT.pageTitleDialogue }}</h1>
-                <p v-if="!isReadable" class="detailSourceLine">{{ UI_TEXT.source }}: {{ questName }}
-                    <el-tag v-if="questInferred" size="small" type="info">{{ UI_TEXT.inferredQuest }}</el-tag>
-                </p>
-                <p v-else class="detailSourceLine">
-                    {{ UI_TEXT.source }}: {{ readableTitle }}
-                    <span v-if="readableFileName" class="detailSourceFile">({{ readableFileName }})</span>
-                </p>
+                <h1 class="pageTitle">{{ isReadable ? (readableTitle || UI_TEXT.pageTitleReadable) : (questName || UI_TEXT.pageTitleDialogue) }}</h1>
+                <p v-if="!isReadable && questInferred" class="detailNote">{{ UI_TEXT.inferredQuest }}</p>
+                <p v-if="isReadable && readableFileName" class="detailNote">{{ readableFileName }}</p>
                 <div
                     v-if="(!isReadable && displayMetaIds.length) || isReadable || route.query.questId || route.query.isSubtitle"
                     class="detailMetaRow"
                 >
                     <div v-if="!isReadable && displayMetaIds.length" class="metaIdTags tagRow">
-                        <el-tag
+                        <span class="versionTag"
                             v-for="item in displayMetaIds"
-                            :key="item.label"
-                            size="small"
-                            effect="plain"
-                        >
-                            {{ item.label }}: {{ item.value }}
-                        </el-tag>
+                            :key="item.label">{{ item.label }} {{ item.value }}</span>
                     </div>
                     <div v-if="isReadable" class="versionTags tagRow">
-                        <el-tag size="small" effect="plain" :title="readableCreatedVersionRaw">{{ UI_TEXT.created }}: {{ formatVersionTag(readableCreatedVersion, readableCreatedVersionRaw) }}</el-tag>
-                        <el-tag
+                        <span class="versionTag" :title="readableCreatedVersionRaw">{{ UI_TEXT.created }} {{ formatVersionTag(readableCreatedVersion, readableCreatedVersionRaw) }}</span>
+                        <span class="versionTag"
                             v-if="shouldShowUpdatedVersionTag(readableCreatedVersion, readableCreatedVersionRaw, readableUpdatedVersion, readableUpdatedVersionRaw)"
-                            size="small"
-                            effect="plain"
-                            :title="readableUpdatedVersionRaw"
-                        >
-                            {{ UI_TEXT.updated }}: {{ formatVersionTag(readableUpdatedVersion, readableUpdatedVersionRaw) }}
-                        </el-tag>
+                            :title="readableUpdatedVersionRaw">{{ UI_TEXT.updated }} {{ formatVersionTag(readableUpdatedVersion, readableUpdatedVersionRaw) }}</span>
                     </div>
                     <div v-else-if="route.query.questId" class="versionTags tagRow">
-                        <el-tag size="small" effect="plain" :title="questCreatedVersionRaw">{{ UI_TEXT.created }}: {{ formatVersionTag(questCreatedVersion, questCreatedVersionRaw) }}</el-tag>
-                        <el-tag
+                        <span class="versionTag" :title="questCreatedVersionRaw">{{ UI_TEXT.created }} {{ formatVersionTag(questCreatedVersion, questCreatedVersionRaw) }}</span>
+                        <span class="versionTag"
                             v-if="shouldShowUpdatedVersionTag(questCreatedVersion, questCreatedVersionRaw, questUpdatedVersion, questUpdatedVersionRaw)"
-                            size="small"
-                            effect="plain"
-                            :title="questUpdatedVersionRaw"
-                        >
-                            {{ UI_TEXT.updated }}: {{ formatVersionTag(questUpdatedVersion, questUpdatedVersionRaw) }}
-                        </el-tag>
+                            :title="questUpdatedVersionRaw">{{ UI_TEXT.updated }} {{ formatVersionTag(questUpdatedVersion, questUpdatedVersionRaw) }}</span>
                     </div>
                     <div v-else-if="route.query.isSubtitle" class="versionTags tagRow">
-                        <el-tag size="small" effect="plain" :title="subtitleCreatedVersionRaw">{{ UI_TEXT.created }}: {{ formatVersionTag(subtitleCreatedVersion, subtitleCreatedVersionRaw) }}</el-tag>
-                        <el-tag
+                        <span class="versionTag" :title="subtitleCreatedVersionRaw">{{ UI_TEXT.created }} {{ formatVersionTag(subtitleCreatedVersion, subtitleCreatedVersionRaw) }}</span>
+                        <span class="versionTag"
                             v-if="shouldShowUpdatedVersionTag(subtitleCreatedVersion, subtitleCreatedVersionRaw, subtitleUpdatedVersion, subtitleUpdatedVersionRaw)"
-                            size="small"
-                            effect="plain"
-                            :title="subtitleUpdatedVersionRaw"
-                        >
-                            {{ UI_TEXT.updated }}: {{ formatVersionTag(subtitleUpdatedVersion, subtitleUpdatedVersionRaw) }}
-                        </el-tag>
+                            :title="subtitleUpdatedVersionRaw">{{ UI_TEXT.updated }} {{ formatVersionTag(subtitleUpdatedVersion, subtitleUpdatedVersionRaw) }}</span>
                     </div>
                 </div>
+            </div>
+            <div class="detailActions">
+                <PageLanguageSelect :languages="displayLanguages" @change="setPageLanguages" />
+                <el-button @click="router.back()">{{ UI_TEXT.back }}</el-button>
             </div>
         </div>
 
@@ -764,10 +795,10 @@ onDeactivated(() => {
             <StylizedText :text="questLongDescription" :keyword="keyword" />
         </div>
 
-        <div v-if="isReadable" class="readableContent">
+        <div v-if="isReadable" class="readableContent" :class="{ isPaired: displayLanguages.length === 4 }">
             <div v-for="langCode in displayLanguages" :key="langCode" class="readableBlock">
                 <div class="readableHeader">
-                    <h3>{{ global.languages[langCode] }}</h3>
+                    <h2>{{ global.languages[langCode] }}</h2>
                     <el-button
                         size="small"
                         class="copyReadableButton"
@@ -777,68 +808,49 @@ onDeactivated(() => {
                         {{ UI_TEXT.copy }}
                     </el-button>
                 </div>
-                <StylizedText :text="readableTranslates[langCode]" :keyword="keyword" />
+                <StylizedText :text="readableTranslates[langCode]" :keyword="keyword" :lang="langTag(langCode)" class="readableText" />
             </div>
         </div>
 
-        <div v-else class="dialogueScroll">
+        <div v-else ref="dialogueArea" class="dialogueScroll">
             <div class="dialogueToolbar">
-                <el-form :inline="true" class="dialogueControlForm">
-                    <el-form-item :label="UI_TEXT.showTextVersion">
-                        <el-switch v-model="showDialogueVersions" />
-                    </el-form-item>
-                    <el-form-item :label="UI_TEXT.autoLoop">
-                        <el-switch v-model="autoLoop" />
-                    </el-form-item>
-                    <el-form-item :label="UI_TEXT.autoScroll">
-                        <el-switch v-model="autoScroll" />
-                    </el-form-item>
-                </el-form>
+                <span v-if="totalCount > 0" class="resultCount">共 <strong>{{ totalCount }}</strong> 条对话<template v-if="totalPages > 1">，第 <strong>{{ currentPage }}</strong> / {{ totalPages }} 页</template></span>
+                <label class="toolbarSwitch"><el-switch v-model="showDialogueVersions" />{{ UI_TEXT.showTextVersion }}</label>
+                <label class="toolbarSwitch"><el-switch v-model="autoLoop" />{{ UI_TEXT.autoLoop }}</label>
+                <label class="toolbarSwitch"><el-switch v-model="autoScroll" />{{ UI_TEXT.autoScroll }}</label>
             </div>
-            <div v-if="totalCount > 0" class="resultSummary">
-                <span class="resultCount">共 <strong>{{ totalCount }}</strong> 条对话，当前 <strong>{{ currentPage }}</strong> / {{ totalPages }} 页</span>
+            <div v-if="playableLanguages.length > 0" class="playAllBar">
+                <span class="filterLabel">{{ UI_TEXT.playAll }}</span>
+                <el-button
+                    v-for="langCode in playableLanguages"
+                    :key="langCode"
+                    size="small"
+                    :icon="VideoPlay"
+                    :aria-label="UI_TEXT.playAll + global.languages[langCode] + UI_TEXT.voice"
+                    @click="playAllLangVoice(langCode)"
+                >{{ global.languages[langCode] }}</el-button>
             </div>
-            <div class="dialogueGroups">
+            <div class="dialogueGroups" :class="{ isStacked }" :style="{ '--language-count': displayLanguages.length }">
                 <div v-for="group in dialogueGroups" :key="group.talkId || 'single'" class="dialogueGroup">
-                    <h3 v-if="group.talkId" class="dialogueGroupTitle">
+                    <h2 v-if="group.talkId" class="dialogueGroupTitle">
                         <template v-if="group.rows[0]?.isWalkingDialogue">
-                            {{ UI_TEXT.walkingDialogue }} · {{ UI_TEXT.talkId }}: {{ group.talkId }}
-                            <el-tag size="small" type="info">{{ UI_TEXT.inferredQuest }}</el-tag>
+                            {{ UI_TEXT.walkingDialogue }}
+                            <span class="versionTag">{{ UI_TEXT.talkId }} {{ group.talkId }}（{{ UI_TEXT.inferredQuest }}）</span>
                         </template>
-                        <template v-else>{{ group.stepTitle || `${UI_TEXT.talkId}: ${group.talkId}` }}</template>
-                    </h3>
-                    <el-table :data="group.rows" :row-class-name="tableRowClassName">
-                        <el-table-column prop="talker" :label="UI_TEXT.speaker" width="110" />
-                        <el-table-column v-if="showDialogueVersions" :label="UI_TEXT.version" width="110">
+                        <template v-else>{{ group.stepTitle || `${UI_TEXT.talkId} ${group.talkId}` }}</template>
+                    </h2>
+                    <el-table :key="displayLanguages.join()" :data="group.rows" :row-class-name="tableRowClassName">
+                        <el-table-column prop="talker" :label="UI_TEXT.speaker" :width="SPEAKER_COLUMN_WIDTH" class-name="speakerCell" />
+                        <el-table-column v-if="showDialogueVersions" :label="UI_TEXT.version" :width="VERSION_COLUMN_WIDTH" class-name="versionCell">
                             <template #default="scope">
                                 <div class="rowVersionTags">
-                                    <el-tag
-                                        size="small"
-                                        effect="plain"
-                                        class="versionTag"
-                                        :title="scope.row.createdVersionRaw || ''"
-                                    >
-                                        {{ UI_TEXT.created }}: {{ formatVersionTag(scope.row.createdVersion, scope.row.createdVersionRaw) }}
-                                    </el-tag>
-                                    <el-tag
-                                        v-if="shouldShowUpdatedVersionTag(scope.row.createdVersion, scope.row.createdVersionRaw, scope.row.updatedVersion, scope.row.updatedVersionRaw)"
-                                        size="small"
-                                        effect="plain"
-                                        class="versionTag"
-                                        :title="scope.row.updatedVersionRaw || ''"
-                                    >
-                                        {{ UI_TEXT.updated }}: {{ formatVersionTag(scope.row.updatedVersion, scope.row.updatedVersionRaw) }}
-                                    </el-tag>
+                                    <span class="versionTag" :title="scope.row.createdVersionRaw || ''">{{ UI_TEXT.created }} {{ formatVersionTag(scope.row.createdVersion, scope.row.createdVersionRaw) }}</span>
+                                    <span v-if="shouldShowUpdatedVersionTag(scope.row.createdVersion, scope.row.createdVersionRaw, scope.row.updatedVersion, scope.row.updatedVersionRaw)" class="versionTag" :title="scope.row.updatedVersionRaw || ''">{{ UI_TEXT.updated }} {{ formatVersionTag(scope.row.updatedVersion, scope.row.updatedVersionRaw) }}</span>
                                 </div>
                             </template>
                         </el-table-column>
-                        <template v-for="langCode in displayLanguages">
-                            <el-table-column width="40">
-                                <template #header>
-                                    <el-tooltip :content="UI_TEXT.playAll + global.languages[langCode] + UI_TEXT.voice">
-                                        <el-icon :class="{ disabledPlayIcon: !hasPlayableVoicesForLang(langCode) }" @click="playAllLangVoice(langCode)"><VideoPlay /></el-icon>
-                                    </el-tooltip>
-                                </template>
+                        <template v-for="langCode in displayLanguages" :key="langCode">
+                            <el-table-column width="40" class-name="voiceCell">
                                 <template #default="scope">
                                     <span v-if="shouldShowVoiceButton(scope.row, langCode)">
                                         <PlayVoiceButton v-for="voice in scope.row.voicePaths"
@@ -853,18 +865,19 @@ onDeactivated(() => {
                                     </span>
                                 </template>
                             </el-table-column>
-                            <el-table-column :label="global.languages[langCode]" >
+                            <el-table-column :label="global.languages[langCode]" min-width="240">
                                 <template #default="scope">
                                     <div class="dialogueCell">
-                                        <StylizedText :text="scope.row.translates[langCode]" :keyword="keyword"/>
-                                        <el-button
+                                        <span v-if="isStacked && displayLanguages.length > 1" class="dialogueLanguage">{{ global.languages[langCode] }}</span>
+                                        <StylizedText :text="scope.row.translates[langCode]" :keyword="keyword" :lang="langTag(langCode)" class="dialogueText" />
+                                        <button
                                             v-if="isCopyableText(scope.row.translates[langCode])"
-                                            class="copyDialogueButton"
-                                            :icon="CopyDocument"
-                                            circle
-                                            size="small"
+                                            type="button"
+                                            class="iconButton copyDialogueButton"
+                                            :title="UI_TEXT.copy"
+                                            :aria-label="UI_TEXT.copy"
                                             @click="copyDialogueText(scope.row.translates[langCode])"
-                                        />
+                                        ><i class="fi fi-rr-copy" aria-hidden="true"></i></button>
                                     </div>
                                 </template>
                             </el-table-column>
@@ -886,12 +899,12 @@ onDeactivated(() => {
         </div>
     </div>
 
-    <div class="viewWrapper pageShell voicePlayerContainer audioDock" v-show="showPlayer" v-if="!isReadable">
-        <span class="hideIcon audioDockClose" @click="onHidePlayerButtonClicked">
+    <div class="audioDock" v-show="showPlayer" v-if="!isReadable">
+        <button type="button" class="iconButton audioDockClose" aria-label="收起播放器" @click="onHidePlayerButtonClicked">
             <el-icon>
                 <Close />
             </el-icon>
-        </span>
+        </button>
 
         <AudioPlayer
             ref="voicePlayer"
@@ -904,9 +917,9 @@ onDeactivated(() => {
         </AudioPlayer>
     </div>
 
-    <div class="showPlayerButton audioDockToggle" @click="onShowPlayerButtonClicked" v-show="!showPlayer" v-if="!isReadable">
-        <i class="fi fi-sr-waveform-path"></i>
-    </div>
+    <button type="button" class="audioDockToggle" aria-label="展开播放器" @click="onShowPlayerButtonClicked" v-show="!showPlayer && audio.length > 0" v-if="!isReadable">
+        <i class="fi fi-sr-waveform-path" aria-hidden="true"></i>
+    </button>
 
     <el-dialog
         v-model="voiceListLoadingInfo.showLoadingDialogue" :width="300"
@@ -916,84 +929,80 @@ onDeactivated(() => {
         </el-progress>
     </el-dialog>
 </template>
+
 <style scoped>
-.detailShell {
-    display: flex;
-    flex-direction: column;
-    width: var(--page-width);
-    margin: 0 auto;
-    gap: 14px;
+.dialogueView {
+    max-width: none;
 }
 
 .detailHero {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 16px;
-    flex-wrap: wrap;
+    gap: 16px 24px;
+}
+
+.detailActions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+}
+
+.detailActions .el-button {
+    height: var(--control-height);
 }
 
 .detailHeroMain {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 4px;
     min-width: 0;
 }
 
-.detailSourceLine {
-    margin: 0;
-    color: var(--theme-text-muted);
-    line-height: 1.7;
-}
-
-.detailSourceFile {
-    color: var(--theme-text-soft);
+.detailNote {
+    color: var(--ink-3);
+    font-size: 0.875rem;
+    overflow-wrap: anywhere;
 }
 
 .detailMetaRow {
     display: flex;
-    align-items: center;
     flex-wrap: wrap;
-    gap: 8px 12px;
-}
-
-.metaIdTags {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 0;
+    gap: 4px 12px;
 }
 
 .questDescriptionBlock {
-    padding: 16px 18px;
-    border-radius: 20px;
-    border: 1px solid var(--theme-border);
-    background: var(--search-section-muted-bg);
-    color: var(--theme-text);
-}
-
-.questDescriptionBlock + .questDescriptionBlock {
-    margin-top: 12px;
+    max-width: 48em;
+    color: var(--ink-2);
+    line-height: 1.75;
 }
 
 .questDescriptionLabel {
-    margin-bottom: 6px;
+    color: var(--ink);
+    font-size: 0.875rem;
     font-weight: 600;
-    color: var(--theme-ink);
 }
 
+/* 阅读物：多语言并排对照 */
 .readableContent {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-panel);
+    background: var(--surface);
+}
+
+/* 四种语言排成两行两列，避免三加一 */
+.readableContent.isPaired {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
 }
 
 .readableBlock {
-    padding: 16px 18px;
-    border-radius: 22px;
-    border: 1px solid var(--theme-border);
-    background: linear-gradient(180deg, var(--theme-card-strong), var(--theme-surface));
-    box-shadow: 0 10px 24px rgba(44, 57, 54, 0.06);
+    min-width: 0;
+    padding: 14px 24px 28px;
+    box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line);
 }
 
 .readableHeader {
@@ -1001,140 +1010,233 @@ onDeactivated(() => {
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    margin-bottom: 12px;
+    margin-bottom: 10px;
 }
 
-.readableHeader h3 {
-    margin: 0;
-    color: var(--theme-ink);
-    font-size: 1rem;
+.readableHeader h2 {
+    color: var(--ink-3);
+    font-size: 0.8125rem;
+    font-weight: 400;
 }
 
-.copyReadableButton {
-    flex-shrink: 0;
+.readableText {
+    max-width: 40em;
+    font-size: 1.0625rem;
+    line-height: 1.9;
+    overflow-wrap: anywhere;
 }
 
-.readableBlock:last-child {
-    border-bottom: none;
+.dialogueScroll {
+    width: 100%;
+    min-width: 0;
+}
+
+.dialogueToolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 24px;
+    margin-bottom: 16px;
+}
+
+.dialogueToolbar .resultCount {
+    margin-right: auto;
+}
+
+.toolbarSwitch {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--ink-2);
+    font-size: 0.875rem;
+    cursor: pointer;
 }
 
 .dialogueGroups {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 28px;
 }
 
-.dialogueGroup {
-    padding: 0;
-}
-
-.dialogueScroll {
-    overflow-x: auto;
-    width: 100%;
-}
-
-.dialogueToolbar {
+.dialogueGroupTitle {
     margin-bottom: 10px;
-    padding: 14px 16px;
-    border-radius: 18px;
-    border: 1px solid rgba(190, 164, 124, 0.24);
-    background: rgba(47, 105, 101, 0.05);
-}
-
-.dialogueControlForm :deep(.el-form-item) {
-    margin-bottom: 0;
-    margin-right: 20px;
-}
-
-.resultSummary {
-    margin: 0 0 12px;
-    padding: 0;
-}
-
-.resultPagination {
-    justify-content: center;
-    margin-top: 24px;
-    padding: 16px 0;
-}
-
-.dialogueView {
-    width: 100%;
-    max-width: none;
-    min-width: 0;
+    font-size: 1.0625rem;
+    font-weight: 600;
 }
 
 .dialogueCell {
     display: flex;
     align-items: flex-start;
-    gap: 10px;
+    justify-content: space-between;
+    gap: 8px;
 }
 
-.copyDialogueButton {
-    flex-shrink: 0;
+.dialogueText {
+    max-width: 44em;
+    padding: 3px 0;
+    font-size: 1rem;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
 }
 
-.dialogueGroupTitle {
-    margin: 0 0 10px;
-    padding: 0 4px;
-    font-weight: 600;
-    color: var(--theme-ink);
-    font-family: var(--font-title);
+.playAllBar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 16px;
 }
 
-.voicePlayerContainer {
-    z-index: 9999;
+.playAllBar .el-button {
+    margin-left: 0;
 }
 
-.showPlayerButton{
-    z-index: 9999;
-}
-
-:deep( .playingDialogue) {
-    background-color: rgba(47, 105, 101, 0.10);
-}
-
-:deep(.selectedHashDialogue:not(.playingDialogue)) {
-    background-color: rgba(183, 140, 79, 0.12);
-}
-
-.disabledPlayIcon {
-    opacity: 0.35;
-}
-
-.versionTags {
-    margin-top: 0;
+.dialogueLanguage {
+    flex: 0 0 6.5em;
+    padding-top: 6px;
+    color: var(--ink-3);
+    font-size: 0.8125rem;
 }
 
 .rowVersionTags {
     display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
+    flex-direction: column;
+    padding: 3px 0;
+}
+
+:deep(.el-table__cell) {
+    vertical-align: top;
 }
 
 :deep(.el-table .cell) {
-    color: var(--theme-text);
+    word-break: normal;
+    overflow-wrap: anywhere;
+}
+
+:deep(.voiceCell .cell) {
+    padding: 3px 0 0 8px;
+    text-overflow: clip;
+}
+
+:deep(th.voiceCell .cell) {
+    padding-top: 0;
+}
+
+:deep(.speakerCell .cell) {
+    padding-top: 4px;
+    font-weight: 600;
+}
+
+:deep(th.speakerCell .cell) {
+    padding-top: 0;
+    font-weight: 500;
+}
+
+/* 金色标出当前位置：搜索命中的一行与正在播放的一行 */
+:deep(.selectedHashDialogue),
+:deep(.playingDialogue) {
+    --el-table-tr-bg-color: var(--mark-soft);
+    --el-table-row-hover-bg-color: var(--mark-soft);
+}
+
+:deep(.playingDialogue > td:first-child) {
+    box-shadow: inset 4px 0 0 var(--gold);
+}
+
+/* 并排放不下时：左侧说话人，右侧每种语言一行 */
+.isStacked :deep(.el-table),
+.isStacked :deep(.el-scrollbar__view),
+.isStacked :deep(table),
+.isStacked :deep(tbody) {
+    display: block !important;
+    width: 100% !important;
+}
+
+.isStacked :deep(colgroup),
+.isStacked :deep(.el-table__header-wrapper) {
+    display: none;
+}
+
+.isStacked :deep(tr) {
+    display: grid;
+    grid-template-columns: 116px 40px minmax(0, 1fr);
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.isStacked :deep(tbody tr:last-child) {
+    border-bottom: 0;
+}
+
+.isStacked :deep(.el-table__cell) {
+    display: block;
+    padding: 2px 0;
+    border-bottom: 0;
+}
+
+.isStacked :deep(td.speakerCell) {
+    grid-row: 1 / span calc(var(--language-count) + 1);
+}
+
+.isStacked :deep(td.versionCell) {
+    grid-column: 2 / -1;
+}
+
+.isStacked .rowVersionTags {
+    flex-direction: row;
+    gap: 12px;
+    padding: 0;
+}
+
+.isStacked .dialogueText {
+    flex: 1;
+    max-width: 52em;
+}
+
+.isStacked .copyDialogueButton {
+    margin-left: auto;
 }
 
 @media (max-width: 860px) {
-    .dialogueToolbar {
-        padding: 12px 14px;
-    }
-
-    .dialogueControlForm {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px 14px;
-    }
-
-    .dialogueControlForm :deep(.el-form-item) {
-        margin-right: 0;
+    .detailHero {
+        flex-direction: column;
     }
 }
 
-</style>
+@media (max-width: 680px) {
+    .detailActions {
+        width: 100%;
+    }
 
-<style>
-[data-theme="dark"] .readableBlock {
-    box-shadow: 0 16px 30px rgba(0, 0, 0, 0.18);
+    .detailActions .pageLanguageSelect {
+        flex: 1 1 0;
+        min-width: 0;
+    }
+
+    .isStacked :deep(tr) {
+        grid-template-columns: 40px minmax(0, 1fr);
+    }
+
+    .isStacked :deep(td.speakerCell),
+    .isStacked :deep(td.versionCell) {
+        grid-row: auto;
+        grid-column: 1 / -1;
+    }
+
+    .isStacked .dialogueCell {
+        flex-wrap: wrap;
+        gap: 0 8px;
+    }
+
+    .dialogueLanguage {
+        flex-basis: 100%;
+        padding-top: 3px;
+    }
+
+    .isStacked .dialogueText {
+        flex: 1 1 0;
+        min-width: 0;
+        padding-top: 0;
+    }
 }
 </style>

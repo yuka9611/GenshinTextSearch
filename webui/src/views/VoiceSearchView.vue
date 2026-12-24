@@ -17,13 +17,14 @@ import ActiveFilterTags from '@/components/ActiveFilterTags.vue'
 import EntryHistoryControls from '@/components/EntryHistoryControls.vue'
 import formatText from '@/utils/formatText'
 import useDisplayPreferenceRefresh from '@/composables/useDisplayPreferenceRefresh'
+import usePageLanguages from '@/composables/usePageLanguages'
+import PageLanguageSelect from '@/components/PageLanguageSelect.vue'
 import useSearchHistoryReplay from '@/composables/useSearchHistoryReplay'
 import { filterSearchEntries } from '@/utils/searchTerms'
 
 const uiText = {
   pageTitle: '角色语音搜索',
-  helpLine1: '输入角色名可先筛出角色，再点击查看该角色的语音。',
-  helpLine2: '也可以直接用标题、创建版本、更新版本做全局语音搜索。',
+  helpText: '按角色名查看全部语音，或按标题、内容和版本跨角色查找。',
   avatarPlaceholder: '输入角色名',
   titlePlaceholder: '语音标题或内容',
   searchLanguage: '搜索语言',
@@ -283,6 +284,7 @@ const onSearchClicked = async () => {
       entryStatusFilter.value,
       removedVersionFilter.value,
       avatarKeyword,
+      requestLanguages(selectedInputLanguage.value),
     )
     const ans = response.json
     const contents = ans.contents || {}
@@ -325,6 +327,7 @@ const onAvatarClicked = async (avatar) => {
       removedVersionFilter.value,
       createdVersionFilter.value,
       updatedVersionFilter.value,
+      requestLanguages(selectedInputLanguage.value),
     )
     const ans = response.json
     const contents = ans.contents || {}
@@ -347,6 +350,17 @@ const refreshVoiceResults = async () => {
   }
   await onSearchClicked()
 }
+
+const { chosenLanguages, pageLanguages, setPageLanguages, requestLanguages } = usePageLanguages(
+  'voice',
+  async () => {
+    if (voiceEntries.value.length === 0) return
+    const avatar = selectedAvatar.value
+    await refreshVoiceResults()
+    // 重新取全局结果后，保留正在看的角色
+    if (useGlobalVoiceEntries.value && avatar?.avatarId) selectAvatarFromGlobalEntries(avatar)
+  },
+)
 
 useDisplayPreferenceRefresh(
   refreshVoiceResults,
@@ -513,12 +527,15 @@ const { restoringHistory } = useSearchHistoryReplay({
 
 <template>
   <div class="viewWrapper">
-    <div class="stickySearchSection">
-      <h1 class="pageTitle">{{ uiText.pageTitle }}</h1>
-      <div class="helpText">
-        <p>{{ uiText.helpLine1 }}</p>
-        <p>{{ uiText.helpLine2 }}</p>
+    <header class="viewHead">
+      <div>
+        <h1 class="pageTitle">{{ uiText.pageTitle }}</h1>
+        <p class="helpText">{{ uiText.helpText }}</p>
       </div>
+      <PageLanguageSelect :languages="pageLanguages" @change="setPageLanguages" />
+    </header>
+
+    <div class="stickySearchSection">
       <SearchBar
         v-model:keyword="keyword"
         v-model:selectedLanguage="selectedInputLanguage"
@@ -529,15 +546,21 @@ const { restoringHistory } = useSearchHistoryReplay({
         @search="onSearchClicked"
       />
 
-      <div class="filterBar topFilterBar">
-        <div class="filterItem filterItem--wide">
-          <span class="filterLabel">{{ uiText.titlePlaceholder }}</span>
-          <el-input v-model="textFilter" :placeholder="uiText.titlePlaceholder" clearable @keydown.enter="onSearchEnter($event, onSearchClicked)" />
+      <div class="filterBar">
+        <div class="filterItem">
+          <span class="filterLabel">标题或内容</span>
+          <el-input v-model="textFilter" placeholder="不限" clearable @keydown.enter="onSearchEnter($event, onSearchClicked)" />
         </div>
         <div class="filterItem">
           <span class="filterLabel">{{ uiText.createdVersion }}</span>
-          <el-select v-model="createdVersionFilter" :placeholder="uiText.createdVersion" clearable filterable>
+          <el-select v-model="createdVersionFilter" placeholder="不限" clearable filterable>
             <el-option v-for="version in createdVersionOptions" :key="`created-${version}`" :label="version" :value="version" />
+          </el-select>
+        </div>
+        <div class="filterItem">
+          <span class="filterLabel">{{ uiText.updatedVersion }}</span>
+          <el-select v-model="updatedVersionFilter" placeholder="不限" clearable filterable>
+            <el-option v-for="version in updatedVersionOptions" :key="`updated-${version}`" :label="version" :value="version" />
           </el-select>
         </div>
         <EntryHistoryControls
@@ -545,12 +568,6 @@ const { restoringHistory } = useSearchHistoryReplay({
           v-model:removedVersion="removedVersionFilter"
           @change="onSearchClicked"
         />
-        <div class="filterItem">
-          <span class="filterLabel">{{ uiText.updatedVersion }}</span>
-          <el-select v-model="updatedVersionFilter" :placeholder="uiText.updatedVersion" clearable filterable>
-            <el-option v-for="version in updatedVersionOptions" :key="`updated-${version}`" :label="version" :value="version" />
-          </el-select>
-        </div>
       </div>
 
       <ActiveFilterTags
@@ -568,10 +585,12 @@ const { restoringHistory } = useSearchHistoryReplay({
       <div v-else class="resultGrid cardGrid">
         <el-card v-for="avatar in avatarResults" :key="avatar.avatarId" class="resultCard cardPanel">
           <div class="cardTitle cardTitleText">{{ avatar.name }}</div>
-          <div class="cardMeta cardMetaText">{{ uiText.avatarId }}: {{ avatar.avatarId }}</div>
-          <el-button size="small" type="primary" @click="onAvatarClicked(avatar)">
-            {{ uiText.viewVoices }}
-          </el-button>
+          <div class="cardMeta cardMetaText">{{ uiText.avatarId }} {{ avatar.avatarId }}</div>
+          <div class="cardActions">
+            <el-button size="small" type="primary" @click="onAvatarClicked(avatar)">
+              {{ uiText.viewVoices }}
+            </el-button>
+          </div>
         </el-card>
       </div>
     </div>
@@ -582,24 +601,30 @@ const { restoringHistory } = useSearchHistoryReplay({
       </div>
 
       <div v-if="selectedAvatar" class="filterBar voiceControlBar">
-        <el-select v-model="categoryFilter" :placeholder="uiText.category" class="filterSelect">
-          <el-option
-            v-for="item in categories"
-            :key="item"
-            :label="item === 'all' ? uiText.all : item"
-            :value="item"
-          />
-        </el-select>
-        <el-select v-model="selectedVoiceLanguage" :placeholder="uiText.voiceLanguage" class="filterSelect">
-          <el-option
-            v-for="item in voiceLanguageOptions"
-            :key="item.id"
-            :label="item.name"
-            :value="item.id"
-          />
-        </el-select>
-        <el-button size="small" type="primary" :disabled="playableFilteredVoices.length === 0" @click="loadPlaylist">{{ uiText.playCurrent }}</el-button>
-        <el-button size="small" @click="clearPlaylist">{{ uiText.clearPlaylist }}</el-button>
+        <div class="filterItem">
+          <span class="filterLabel">{{ uiText.category }}</span>
+          <el-select v-model="categoryFilter">
+            <el-option
+              v-for="item in categories"
+              :key="item"
+              :label="item === 'all' ? uiText.all : item"
+              :value="item"
+            />
+          </el-select>
+        </div>
+        <div class="filterItem">
+          <span class="filterLabel">{{ uiText.voiceLanguage }}</span>
+          <el-select v-model="selectedVoiceLanguage">
+            <el-option
+              v-for="item in voiceLanguageOptions"
+              :key="item.id"
+              :label="item.name"
+              :value="item.id"
+            />
+          </el-select>
+        </div>
+        <el-button type="primary" :disabled="playableFilteredVoices.length === 0" @click="loadPlaylist">{{ uiText.playCurrent }}</el-button>
+        <el-button @click="clearPlaylist">{{ uiText.clearPlaylist }}</el-button>
       </div>
 
       <el-empty
@@ -613,19 +638,19 @@ const { restoringHistory } = useSearchHistoryReplay({
           :translate-obj="voice"
           :keyword="highlightKeyword"
           :search-lang="selectedInputLanguage"
-          class="translate textResultItem"
+          :languages="chosenLanguages"
           @onVoicePlay="onVoicePlay"
         />
       </div>
     </div>
   </div>
 
-  <div v-if="audio.length > 0" v-show="showPlayer" class="viewWrapper pageShell voicePlayerContainer audioDock">
-    <span class="hideIcon audioDockClose" @click="onHidePlayerButtonClicked">
+  <div v-if="audio.length > 0" v-show="showPlayer" class="audioDock">
+    <button type="button" class="iconButton audioDockClose" aria-label="收起播放器" @click="onHidePlayerButtonClicked">
       <el-icon>
         <Close />
       </el-icon>
-    </span>
+    </button>
 
     <AudioPlayer
       ref="voicePlayer"
@@ -650,22 +675,16 @@ const { restoringHistory } = useSearchHistoryReplay({
 </template>
 
 <style scoped>
-.topFilterBar {
-  grid-template-columns: minmax(0, 1.35fr) repeat(2, minmax(0, 1fr));
-}
-
-.filterItem--wide {
-  grid-column: span 1;
-}
-
-.filterSelect {
-  min-width: 140px;
-}
-
 .voiceControlBar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
+  margin-bottom: 12px;
+}
+
+.voiceControlBar .filterItem {
+  flex: 0 1 240px;
+}
+
+.voiceControlBar .el-button {
+  height: var(--control-height);
+  margin: 0;
 }
 </style>

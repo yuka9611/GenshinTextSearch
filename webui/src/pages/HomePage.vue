@@ -1,30 +1,24 @@
 <script setup>
 
 import router from "@/router";
-import { nextTick, onMounted, reactive, ref, watch, computed } from "vue";
-import { ElMenuItem, ElSubMenu } from "element-plus";
+import { nextTick, onMounted, ref, watch, computed } from "vue";
 import global from "@/global/global";
 import { toggleTheme, getTheme } from "@/assets/changeTheme";
 import useLanguage from "@/composables/useLanguage";
 import AccountMenu from "@/components/AccountMenu.vue";
 
-const menuItemClick = (ke) => {
-    router.push(ke.index)
-}
-
-const menus = reactive({
-    v: [
-        { "title": "文本检索", "icon": "fi-rr-search", "path": "/" },
-        { "title": "任务/阅读物查询", "icon": "fi-rr-book", "path": "/name-search" },
-        { "title": "NPC 对话查询", "icon": "fi-rr-comment", "path": "/npc-dialogue-search" },
-        { "title": "角色语音查询", "icon": "fi-rr-volume", "path": "/voice-search" },
-        { "title": "角色故事查询", "icon": "fi-rr-book-open-cover", "path": "/story-search" },
-        { "title": "图鉴搜索", "icon": "fi-rr-apps", "path": "/catalog-search" },
-        { "title": "搜索记录", "icon": "fi-rr-time-past", "path": "/history" },
-        { "title": "设置", "icon": "fi-rr-settings", "path": "/settings" },
-    ]
-});
-const loadComplete = ref(true);
+const searchNav = [
+    { title: "文本", icon: "fi-rr-search", path: "/" },
+    { title: "任务与阅读物", icon: "fi-rr-book", path: "/name-search" },
+    { title: "NPC 对话", icon: "fi-rr-comment", path: "/npc-dialogue-search" },
+    { title: "角色语音", icon: "fi-rr-volume", path: "/voice-search" },
+    { title: "角色故事", icon: "fi-rr-book-open-cover", path: "/story-search" },
+    { title: "图鉴", icon: "fi-rr-apps", path: "/catalog-search" },
+]
+const personalNav = [
+    { title: "搜索记录", icon: "fi-rr-time-past", path: "/history" },
+    { title: "设置", icon: "fi-rr-settings", path: "/settings" },
+]
 
 const isDark = ref(getTheme() === 'dark')
 const onToggleTheme = () => {
@@ -34,30 +28,22 @@ const onToggleTheme = () => {
 }
 
 const bottomNavTabs = [
-    { title: "文本检索", icon: "fi-rr-search", path: "/" },
-    { title: "任务查询", icon: "fi-rr-book", path: "/name-search" },
-    { title: "NPC对话", icon: "fi-rr-comment", path: "/npc-dialogue-search" },
-    { title: "语音", icon: "fi-rr-volume", path: "/voice-search" },
+    searchNav[0],
+    { ...searchNav[1], title: "任务" },
+    { ...searchNav[2], title: "NPC" },
+    { ...searchNav[3], title: "语音" },
     { title: "更多", icon: "fi-rr-menu-dots", path: "__more__" },
 ]
-
-const moreMenuItems = [
-    { title: "角色故事查询", icon: "fi-rr-book-open-cover", path: "/story-search" },
-    { title: "图鉴搜索", icon: "fi-rr-apps", path: "/catalog-search" },
-    { title: "搜索记录", icon: "fi-rr-time-past", path: "/history" },
-    { title: "设置", icon: "fi-rr-settings", path: "/settings" },
-]
+const moreMenuItems = [searchNav[4], searchNav[5], ...personalNav]
 const moreMenuVisible = ref(false)
 
-const activeBottomPath = computed(() => {
+const activePath = computed(() => {
     const seg = "/" + (router.currentRoute.value.path.split("/")[1] || "")
     const resolved = seg === "/" ? "/" : seg
     return resolved
 })
 
-const isMoreActive = computed(() => {
-    return ['/story-search', '/catalog-search', '/history', '/settings'].includes(activeBottomPath.value)
-})
+const isMoreActive = computed(() => moreMenuItems.some((item) => item.path === activePath.value))
 
 const onBottomNavClick = (tab) => {
     if (tab.path === '__more__') {
@@ -73,18 +59,6 @@ const onMoreItemClick = (item) => {
     router.push(item.path)
 }
 
-const getSidebarPath = () => {
-    let path = router.currentRoute.value.path.split("/")
-    if (path.length === 1) {
-        return ""
-    } else {
-        return "/" + path[1];
-    }
-
-
-}
-
-const menu = ref();
 let contentDom = undefined;
 const loaded = ref(false)
 const initError = ref("")
@@ -118,18 +92,7 @@ const getInitErrorMessage = (error) => {
 }
 
 onMounted(async () => {
-    (() => {
-        let menuItemNow = getSidebarPath();
-        for (let item of menus.v) {
-            if (!item.children) continue;
-            for (let child of item.children) {
-                if (child.path === menuItemNow) {
-                    menu.value.open(item.path);
-                }
-            }
-        }
-        contentDom = document.querySelector(".content")
-    })()
+    contentDom = document.querySelector(".content")
 
     try {
         await loadLanguages()
@@ -181,554 +144,390 @@ watch(router.currentRoute, async (to, from) => {
 </script>
 
 <template>
-    <div class="pageWrapper" @click="moreMenuVisible = false">
-        <div class="headerHolder">
-            <div class="leftTitle">
-                <span class="titleIcon">
-                    <i class="fi fi-rr-search"></i>
-                </span>
-                <span class="titleMain">原神文本搜索</span>
-            </div>
-            <div class="headerRight">
+    <div class="appShell" @click="moreMenuVisible = false">
+        <header class="rail">
+            <router-link to="/" class="brand" aria-label="原神文本搜索">
+                <span class="brandMark" aria-hidden="true">文</span>
+                <span class="brandName">原神文本搜索</span>
+            </router-link>
+
+            <nav class="railNav" aria-label="主导航">
+                <router-link
+                    v-for="item in searchNav"
+                    :key="item.path"
+                    :to="item.path"
+                    class="railItem"
+                    :class="{ active: activePath === item.path }"
+                    :aria-current="activePath === item.path ? 'page' : undefined"
+                    :title="item.title"
+                >
+                    <i class="fi" :class="item.icon" aria-hidden="true"></i>
+                    <span class="railLabel">{{ item.title }}</span>
+                </router-link>
+                <hr class="railDivider" />
+                <router-link
+                    v-for="item in personalNav"
+                    :key="item.path"
+                    :to="item.path"
+                    class="railItem"
+                    :class="{ active: activePath === item.path }"
+                    :aria-current="activePath === item.path ? 'page' : undefined"
+                    :title="item.title"
+                >
+                    <i class="fi" :class="item.icon" aria-hidden="true"></i>
+                    <span class="railLabel">{{ item.title }}</span>
+                </router-link>
+            </nav>
+
+            <div class="railFoot">
                 <AccountMenu />
-                <button class="themeToggleBtn" @click="onToggleTheme" :title="isDark ? '切换至浅色模式' : '切换至暗黑模式'">
-                    <i class="fi" :class="isDark ? 'fi-rr-sun' : 'fi-rr-moon'"></i>
+                <button
+                    type="button"
+                    class="themeToggleBtn"
+                    :title="isDark ? '切换至浅色模式' : '切换至深色模式'"
+                    :aria-label="isDark ? '切换至浅色模式' : '切换至深色模式'"
+                    @click="onToggleTheme"
+                >
+                    <i class="fi" :class="isDark ? 'fi-rr-sun' : 'fi-rr-moon'" aria-hidden="true"></i>
                 </button>
             </div>
-        </div>
-        <div class="contentHolder">
-            <div class="sideBar">
-                <div class="sideBarPanel">
-                    <el-menu v-if="loadComplete" :default-active="getSidebarPath()" class="sideBarMenu" ref="menu">
-                        <component v-for="item in menus.v" :is="item.children ? ElSubMenu : ElMenuItem" :index="item.path"
-                            v-on="item.children ? {} : { click: menuItemClick }">
-                            <template #title>
-                                <i class="fi" :class="item.icon"></i>
-                                <span class="menuItemLabel">{{ item.title }}</span>
-                            </template>
-                            <el-menu-item v-if="item.children" v-for="child in item.children" :index="child.path"
-                                @click="menuItemClick">
-                                <i class="fi" :class="child.icon"></i>
-                                <span>{{ child.title }}</span>
-                            </el-menu-item>
-                        </component>
-                    </el-menu>
-                </div>
-            </div>
+        </header>
 
-            <div class="content">
-                <div v-if="loaded && initError" class="initError">
-                    {{ initError }}
-                </div>
-                <router-view v-slot="{ Component }" v-else-if="loaded">
-                    <keep-alive>
-                        <component :is="Component" />
-                    </keep-alive>
-                </router-view>
+        <main class="content">
+            <div v-if="loaded && initError" class="initError" role="alert">
+                {{ initError }}
             </div>
-        </div>
+            <router-view v-slot="{ Component }" v-else-if="loaded">
+                <keep-alive>
+                    <component :is="Component" />
+                </keep-alive>
+            </router-view>
+        </main>
 
-        <nav class="bottomNav" @click.stop>
-            <div
+        <nav class="bottomNav" aria-label="主导航" @click.stop>
+            <button
                 v-for="tab in bottomNavTabs"
                 :key="tab.path"
+                type="button"
                 class="bottomNavItem"
-                :class="{ active: tab.path === '__more__' ? isMoreActive : activeBottomPath === tab.path }"
+                :class="{ active: tab.path === '__more__' ? isMoreActive : activePath === tab.path }"
+                :aria-expanded="tab.path === '__more__' ? moreMenuVisible : undefined"
                 @click="onBottomNavClick(tab)"
             >
-                <i class="fi" :class="tab.icon"></i>
+                <i class="fi" :class="tab.icon" aria-hidden="true"></i>
                 <span>{{ tab.title }}</span>
-            </div>
+            </button>
             <Transition name="moreMenu">
-                <div v-if="moreMenuVisible" class="morePopup" @click.stop>
-                    <div
+                <div v-if="moreMenuVisible" class="morePopup">
+                    <button
                         v-for="item in moreMenuItems"
                         :key="item.path"
+                        type="button"
                         class="morePopupItem"
-                        :class="{ active: activeBottomPath === item.path }"
+                        :class="{ active: activePath === item.path }"
                         @click="onMoreItemClick(item)"
                     >
-                        <i class="fi" :class="item.icon"></i>
+                        <i class="fi" :class="item.icon" aria-hidden="true"></i>
                         <span>{{ item.title }}</span>
-                    </div>
+                    </button>
                 </div>
             </Transition>
         </nav>
     </div>
 </template>
 
-
 <style scoped>
-.headerHolder {
-    width: 100%;
-    min-height: var(--header-height);
-    box-sizing: border-box;
-    padding: 0;
-    background:
-        linear-gradient(135deg, rgba(36, 77, 74, 0.96), rgba(47, 105, 101, 0.92)),
-        linear-gradient(90deg, rgba(183, 140, 79, 0.12), transparent 30%);
+.appShell {
     display: flex;
-    justify-content: space-between;
+    height: 100%;
+    min-width: 0;
+}
+
+.rail {
+    flex: 0 0 var(--rail-width);
+    width: var(--rail-width);
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    padding: 24px 12px 14px;
+    overflow-y: auto;
+    background: var(--rail);
+    color: var(--rail-ink-2);
+}
+
+.rail :focus-visible {
+    outline-color: var(--gold);
+}
+
+.brand {
+    display: flex;
     align-items: center;
+    gap: 10px;
+    padding: 0 6px;
+    border-radius: var(--radius-control);
+    color: var(--rail-ink);
+    text-decoration: none;
+}
+
+.brandMark {
     flex: 0 0 auto;
-    box-shadow: 0 12px 24px rgba(31, 48, 45, 0.16);
-    position: relative;
-    z-index: 100;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 5px;
+    background: var(--gold);
+    color: #2a3349;
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 1;
 }
 
-.headerHolder>div {
+.brandName {
+    font-size: 1rem;
+    font-weight: 650;
+    white-space: nowrap;
+}
+
+.railNav {
+    flex: 1 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.railItem {
     display: flex;
     align-items: center;
-    margin: 0 var(--header-padding-x);
+    gap: 12px;
+    min-height: 40px;
+    padding: 0 12px;
+    border-radius: var(--radius-control);
+    font-size: 0.9375rem;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.headerRight {
-    gap: 8px;
+.railItem .fi {
+    display: inline-flex;
+    font-size: 16px;
+    line-height: 1;
+}
+
+.railItem:hover {
+    color: var(--rail-ink);
+    background: color-mix(in srgb, var(--rail-raised) 55%, transparent);
+}
+
+.railItem.active {
+    color: var(--rail-ink);
+    background: var(--rail-raised);
+    font-weight: 600;
+}
+
+.railItem.active .fi {
+    color: var(--gold);
+}
+
+.railDivider {
+    height: 1px;
+    margin: 10px 12px;
+    background: var(--rail-raised);
+}
+
+.railFoot {
+    display: flex;
+    align-items: center;
+    gap: 4px;
 }
 
 .themeToggleBtn {
+    flex: 0 0 auto;
     width: 38px;
     height: 38px;
-    border-radius: 10px;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    background: rgba(255, 255, 255, 0.08);
-    color: rgba(255, 255, 255, 0.85);
-    font-size: 16px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    cursor: pointer;
-    transition: background 0.15s ease, transform 0.15s ease;
-    font-family: inherit;
+    border-radius: var(--radius-control);
+    color: var(--rail-ink-2);
+    font-size: 16px;
+    line-height: 1;
+}
+
+.themeToggleBtn .fi {
+    display: inline-flex;
 }
 
 .themeToggleBtn:hover {
-    background: rgba(255, 255, 255, 0.18);
-    color: #fff;
-    transform: translateY(-1px);
+    background: var(--rail-raised);
+    color: var(--rail-ink);
 }
-
-
-
-.pageWrapper {
-    height: 100vh;
-    width: 100%;
-    min-width: 0;
-    max-height: 100vh;
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
-    background: transparent;
-}
-
-.leftTitle {
-    gap: 12px;
-    color: #fff;
-}
-
-
-
-.titleIcon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 42px;
-    height: 42px;
-    border-radius: 14px;
-    font-size: 18px;
-    color: rgba(255, 250, 240, 0.96);
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.05));
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
-}
-
-
-
-.titleMain {
-    font-family: var(--font-title);
-    font-size: clamp(1.35rem, 1.8vw, 1.65rem);
-    font-weight: 700;
-    letter-spacing: 0.02em;
-}
-
-.line {
-    border-left: rgba(255, 255, 255, 0.45) 1px solid;
-    height: 1em;
-    width: 1px;
-    margin: 0 5px;
-}
-
-
-
-.contentHolder {
-    display: flex;
-    justify-items: stretch;
-    flex-direction: var(--content-direction);
-    flex: 1 1 auto;
-    overflow: hidden;
-    min-width: 0;
-    min-height: 0;
-
-}
-
 
 .content {
-    overflow-y: auto;
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 var(--content-gutter) 32px;
     overflow-x: hidden;
-    background: transparent;
-    flex: 1;
-    min-height: 0;
-    width: var(--content-width);
-    -webkit-overflow-scrolling: var(--content-scroll);
+    overflow-y: auto;
     scrollbar-gutter: stable;
-    padding-right: var(--content-scrollbar-padding);
-    padding: var(--content-padding);
-}
-
-.content.dialogueContent {
-    overflow-x: auto;
 }
 
 .initError {
-    margin: 24px;
-    padding: 16px 18px;
-    border: 1px solid var(--el-color-danger-light-5);
-    border-radius: 12px;
-    background-color: var(--el-color-danger-light-9);
-    color: var(--el-color-danger);
-    line-height: 1.6;
-}
-
-.sideBar {
-    width: var(--sidebar-width);
-    min-width: var(--sidebar-min-width);
-    max-width: var(--sidebar-max-width);
-    flex: 0 0 auto;
-    padding: var(--sidebar-padding);
-    box-sizing: border-box;
-    overflow-y: auto;
-    align-self: var(--sidebar-align-self);
-    display: var(--sidebar-display);
-    align-items: var(--sidebar-align-items);
-    flex-wrap: var(--sidebar-wrap);
-    border-bottom: var(--sidebar-border);
-    gap: var(--sidebar-gap);
-}
-
-.sideBarPanel {
-    margin: 0;
-    padding: var(--sidebar-panel-padding);
-    border-radius: 24px;
-    background:
-        linear-gradient(180deg, rgba(255, 253, 248, 0.95), rgba(247, 240, 229, 0.95));
-    border: 1px solid rgba(190, 164, 124, 0.36);
-    box-shadow: 0 14px 26px rgba(44, 57, 54, 0.10);
-    transition: background 0.25s ease, border-color 0.25s ease;
-}
-
-
-
-.sideBar .sideBarMenu {
-    border-right: none;
-    background-color: transparent;
-    --el-menu-bg-color: transparent;
-    display: var(--sidebarmenu-display);
-    flex-direction: var(--sidebarmenu-direction);
-    flex-wrap: var(--sidebarmenu-wrap);
-    max-width: var(--sidebarmenu-max-width);
-    padding: var(--sidebarmenu-padding);
-    gap: var(--sidebarmenu-gap);
-}
-
-:deep(.sideBarMenu.el-menu) {
-    background-color: transparent !important;
-    --el-menu-bg-color: transparent;
-}
-
-:deep(.sideBarMenu .el-sub-menu .el-menu) {
-    background-color: transparent !important;
-}
-
-:deep(.sideBarMenu .el-menu-item),
-:deep(.sideBarMenu .el-sub-menu__title) {
-    background-color: transparent;
-    padding: var(--sidebarmenu-item-padding);
-    margin-bottom: 6px;
-    min-height: 48px;
-    justify-content: flex-start;
-    color: var(--theme-text);
-    border: 1px solid transparent;
-    transition: background-color 0.18s ease, color 0.18s ease, transform 0.18s ease, border-color 0.18s ease;
-}
-
-:deep(.sideBarMenu .el-menu-item:hover),
-:deep(.sideBarMenu .el-sub-menu__title:hover) {
-    background: rgba(47, 105, 101, 0.06);
-    color: var(--theme-primary);
-    transform: translateX(2px);
-}
-
-:deep(.sideBarMenu .el-menu-item.is-active) {
-    background: #e1ede9;
-    color: var(--theme-primary-strong);
-    border-color: rgba(47, 105, 101, 0.26);
-    font-weight: 600;
-    position: relative;
-}
-
-:deep(.sideBarMenu .el-menu-item.is-active)::after {
-    content: '';
-    position: absolute;
-    left: 0;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 3px;
-    height: 60%;
-    border-radius: 0 3px 3px 0;
-    background: var(--theme-primary);
-}
-
-
-
-.sideBar .sideBarMenu i {
-    margin-right: var(--sidebarmenu-icon-margin);
-    font-size: 1.1em;
-    width: 32px;
-    height: 32px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 10px;
-    transition: background 0.15s ease;
-}
-
-:deep(.sideBarMenu .el-menu-item:hover) i,
-:deep(.sideBarMenu .el-menu-item.is-active) i {
-    background: rgba(47, 105, 101, 0.10);
-}
-
-/* Narrow window — sidebar collapses to icon-only */
-@media (max-width: 860px) {
-    .sideBarPanel {
-        padding: var(--sidebar-panel-padding);
-        border-radius: 24px;
-    }
-
-    :deep(.sideBarMenu .el-menu-item),
-    :deep(.sideBarMenu .el-sub-menu__title) {
-        padding: 0 !important;
-        justify-content: center;
-        min-height: 46px;
-        margin-bottom: 4px;
-    }
-
-    .menuItemLabel {
-        display: none;
-    }
-
-    .sideBar .sideBarMenu i {
-        margin-right: 0;
-    }
+    margin-top: 28px;
+    padding: 14px 16px;
+    border: 1px solid var(--danger);
+    border-radius: var(--radius-panel);
+    background: var(--surface);
+    color: var(--danger);
 }
 
 .bottomNav {
     display: none;
-    position: fixed;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    height: 64px;
-    z-index: 200;
-    background: rgba(255, 253, 248, 0.92);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    border-top: 1px solid rgba(190, 164, 124, 0.24);
-    box-shadow: 0 -4px 16px rgba(44, 57, 54, 0.08);
-    padding-bottom: env(safe-area-inset-bottom, 0);
-    justify-content: space-around;
-    align-items: center;
 }
 
-.bottomNavItem {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 3px;
-    flex: 1;
-    height: 100%;
-    cursor: pointer;
-    color: var(--theme-text-secondary, #666);
-    font-size: 10px;
-    font-weight: 500;
-    user-select: none;
-    transition: color 0.18s ease;
-    -webkit-tap-highlight-color: transparent;
+/* 图标栏 */
+@media (max-width: 860px) and (min-width: 681px) {
+    .rail {
+        padding: 20px 8px 12px;
+    }
+
+    .brand {
+        justify-content: center;
+        padding: 0;
+    }
+
+    .brandName,
+    .railLabel {
+        display: none;
+    }
+
+    .railItem {
+        justify-content: center;
+        min-height: 44px;
+        padding: 0;
+    }
+
+    .railItem .fi {
+        font-size: 18px;
+    }
+
+    .railDivider {
+        margin: 8px;
+    }
+
+    .railFoot {
+        flex-direction: column;
+    }
 }
 
-.bottomNavItem:active {
-    opacity: 0.7;
-}
+/* 手机：侧栏变为顶栏，导航移到底部 */
+@media (max-width: 680px) {
+    .appShell {
+        flex-direction: column;
+    }
 
-.bottomNavItem i {
-    font-size: 18px;
-    transition: transform 0.18s ease;
-}
+    .rail {
+        flex: 0 0 auto;
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        padding: 8px 10px 8px 8px;
+        overflow: visible;
+    }
 
-.bottomNavItem.active {
-    color: var(--theme-primary);
-    font-weight: 600;
-}
+    .brandMark {
+        width: 28px;
+        height: 28px;
+    }
 
-.bottomNavItem.active i {
-    transform: scale(1.1);
-}
+    .railNav {
+        display: none;
+    }
 
-.morePopup {
-    position: absolute;
-    bottom: calc(100% + 8px);
-    right: 8px;
-    min-width: 180px;
-    background: rgba(255, 253, 248, 0.96);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    border-radius: 16px;
-    border: 1px solid rgba(190, 164, 124, 0.24);
-    box-shadow: 0 12px 32px rgba(44, 57, 54, 0.14);
-    padding: 8px;
-    z-index: 210;
-}
+    .content {
+        padding-bottom: 20px;
+        scrollbar-gutter: auto;
+    }
 
-.morePopupItem {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 10px 14px;
-    border-radius: 10px;
-    cursor: pointer;
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--theme-text-secondary, #666);
-    transition: background 0.15s ease, color 0.15s ease;
-}
+    .bottomNav {
+        position: relative;
+        z-index: 200;
+        flex: 0 0 var(--bottom-nav-height);
+        display: flex;
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        border-top: 1px solid var(--line-strong);
+        background: var(--surface);
+    }
 
-.morePopupItem:hover {
-    background: rgba(47, 105, 101, 0.06);
-}
+    .bottomNavItem {
+        flex: 1 1 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        color: var(--ink-3);
+        font-size: 0.6875rem;
+        line-height: 1.2;
+        -webkit-tap-highlight-color: transparent;
+    }
 
-.morePopupItem.active {
-    color: var(--theme-primary);
-    font-weight: 600;
-}
+    .bottomNavItem .fi {
+        display: inline-flex;
+        font-size: 18px;
+        line-height: 1;
+    }
 
-.morePopupItem i {
-    font-size: 16px;
-    width: 28px;
-    height: 28px;
-    border-radius: 8px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-}
+    .bottomNavItem.active {
+        color: var(--accent);
+        font-weight: 600;
+    }
 
-.morePopupItem.active i {
-    background: rgba(47, 105, 101, 0.10);
+    .morePopup {
+        position: absolute;
+        right: 8px;
+        bottom: calc(100% + 8px);
+        min-width: 184px;
+        padding: 6px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--radius-panel);
+        background: var(--surface);
+        box-shadow: var(--float-shadow);
+    }
+
+    .morePopupItem {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        width: 100%;
+        min-height: 44px;
+        padding: 0 12px;
+        border-radius: var(--radius-control);
+        color: var(--ink-2);
+        font-size: 0.9375rem;
+    }
+
+    .morePopupItem .fi {
+        display: inline-flex;
+    }
+
+    .morePopupItem.active {
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-weight: 600;
+    }
 }
 
 .moreMenu-enter-active,
 .moreMenu-leave-active {
-    transition: opacity 0.2s ease, transform 0.2s ease;
+    transition: opacity 0.15s ease, transform 0.15s ease;
 }
+
 .moreMenu-enter-from,
 .moreMenu-leave-to {
     opacity: 0;
-    transform: translateY(8px);
-}
-
-/* Very narrow window — sidebar hidden */
-@media (max-width: 680px) {
-    .titleIcon {
-        width: 36px;
-        height: 36px;
-        border-radius: 12px;
-        font-size: 15px;
-    }
-
-    .content {
-        padding: var(--content-padding);
-    }
-
-    .bottomNav {
-        display: flex;
-    }
-}
-</style>
-
-<style>
-/* Dark-mode overrides — must be unscoped because Vue scoped CSS
-   compiles :global([data-theme="dark"]) .class into just [data-theme=dark],
-   losing the component class selector entirely. */
-[data-theme="dark"] .themeToggleBtn {
-    border-color: rgba(255, 255, 255, 0.10);
-    background: rgba(255, 255, 255, 0.06);
-    color: rgba(255, 255, 255, 0.70);
-}
-[data-theme="dark"] .themeToggleBtn:hover {
-    background: rgba(255, 255, 255, 0.14);
-    color: rgba(255, 255, 255, 0.95);
-}
-[data-theme="dark"] .leftTitle {
-    color: rgba(220, 230, 228, 0.92);
-}
-[data-theme="dark"] .titleIcon {
-    color: rgba(200, 220, 215, 0.90);
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.02));
-    border-color: rgba(255, 255, 255, 0.10);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-[data-theme="dark"] .line {
-    border-left-color: rgba(255, 255, 255, 0.18);
-}
-[data-theme="dark"] .sideBarPanel {
-    background: linear-gradient(180deg, rgba(30, 40, 37, 0.95), rgba(22, 32, 30, 0.95));
-    border-color: var(--theme-border);
-    box-shadow: 0 14px 26px rgba(0, 0, 0, 0.20);
-}
-[data-theme="dark"] .sideBarMenu .el-menu-item.is-active {
-    background: rgba(74, 154, 149, 0.12);
-    color: #3a8480;
-    border-color: rgba(74, 154, 149, 0.30);
-}
-[data-theme="dark"] .sideBarMenu .el-menu-item:hover i,
-[data-theme="dark"] .sideBarMenu .el-menu-item.is-active i {
-    background: rgba(74, 154, 149, 0.12);
-}
-[data-theme="dark"] .bottomNav {
-    background: rgba(22, 30, 28, 0.96);
-    border-top-color: rgba(255, 255, 255, 0.08);
-    box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.25);
-}
-[data-theme="dark"] .bottomNavItem {
-    color: rgba(200, 210, 208, 0.55);
-}
-[data-theme="dark"] .bottomNavItem.active {
-    color: var(--theme-primary);
-}
-[data-theme="dark"] .morePopup {
-    background: rgba(22, 30, 28, 0.96);
-    border-color: rgba(255, 255, 255, 0.08);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.30);
-}
-[data-theme="dark"] .morePopupItem {
-    color: rgba(200, 210, 208, 0.55);
-}
-[data-theme="dark"] .morePopupItem:hover {
-    background: rgba(74, 154, 149, 0.08);
-}
-[data-theme="dark"] .morePopupItem.active {
-    color: var(--theme-primary);
-}
-[data-theme="dark"] .morePopupItem.active i {
-    background: rgba(74, 154, 149, 0.12);
+    transform: translateY(6px);
 }
 </style>

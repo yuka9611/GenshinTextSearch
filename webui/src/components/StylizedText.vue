@@ -35,8 +35,11 @@ const createElementByMyElement = (myDomElement) => {
         const skip = isDark
             ? hex.startsWith('#000000') || hex.startsWith('#0a') || hex.startsWith('#0b') || hex.startsWith('#0c')
             : hex.startsWith('#ffffff') || hex.startsWith('#fefefe') || hex.startsWith('#fdfdfd')
-        if (!skip)
-            container.style.color = myDomElement.tagValue
+        if (!skip) {
+            // 实际颜色由 main.css 的 .gameColor 按主题调整对比度
+            container.classList.add('gameColor')
+            container.style.setProperty('--game-color', myDomElement.tagValue)
+        }
     }else if(myDomElement.tagName === 'i'){
         container.style.fontStyle = 'italic'
     }else{
@@ -152,7 +155,12 @@ const regenerateWrapperDom = (text) => {
     }
 
     let result = new textStyleParser.MyDomElement();
-    result.children = textStyleParser.parse(text)
+    try {
+        result.children = textStyleParser.parse(text)
+    } catch (_) {
+        // 截断的预览可能只剩半个样式标签；去掉标签按纯文本显示，避免中断整页渲染
+        result.children = [text.replace(/<\/?(?:color|i)\b[^<>]*(?:>|$)/gi, '')]
+    }
     result.tagName = 'root'
     let p = document.createElement('p')
     let lineElements = [p]

@@ -12,12 +12,14 @@ import ActiveFilterTags from '@/components/ActiveFilterTags.vue'
 import EntryHistoryControls from '@/components/EntryHistoryControls.vue'
 import formatText from '@/utils/formatText'
 import useDisplayPreferenceRefresh from '@/composables/useDisplayPreferenceRefresh'
+import usePageLanguages from '@/composables/usePageLanguages'
+import PageLanguageSelect from '@/components/PageLanguageSelect.vue'
 import useSearchHistoryReplay from '@/composables/useSearchHistoryReplay'
 import { filterSearchEntries } from '@/utils/searchTerms'
 
 const uiText = {
   pageTitle: '角色故事搜索',
-  helpText: '输入角色名可先筛出角色，也可以直接按故事标题或版本进行全局搜索。',
+  helpText: '按角色名查看全部故事，或按标题、内容和版本跨角色查找。',
   avatarPlaceholder: '输入角色名',
   storyPlaceholder: '故事标题或内容',
   searchLanguage: '搜索语言',
@@ -188,6 +190,7 @@ const onSearchClicked = async () => {
       entryStatusFilter.value,
       removedVersionFilter.value,
       avatarKeyword,
+      requestLanguages(selectedInputLanguage.value),
     )).json
     const contents = ans.contents || {}
     const scopedStories = filterEntriesByMatchedAvatarIds(contents.stories || [], matchedAvatarIds)
@@ -234,6 +237,7 @@ const onAvatarClicked = async (avatar) => {
       removedVersionFilter.value,
       createdVersionFilter.value,
       updatedVersionFilter.value,
+      requestLanguages(selectedInputLanguage.value),
     )
     const ans = response.json
     const contents = ans.contents || {}
@@ -256,6 +260,17 @@ const refreshStoryResults = async () => {
   }
   await onSearchClicked()
 }
+
+const { chosenLanguages, pageLanguages, setPageLanguages, requestLanguages } = usePageLanguages(
+  'story',
+  async () => {
+    if (storyEntries.value.length === 0) return
+    const avatar = selectedAvatar.value
+    await refreshStoryResults()
+    // 重新取全局结果后，保留正在看的角色
+    if (useGlobalStoryEntries.value && avatar?.avatarId) selectAvatarFromGlobalEntries(avatar)
+  },
+)
 
 useDisplayPreferenceRefresh(
   refreshStoryResults,
@@ -334,9 +349,15 @@ const { restoringHistory } = useSearchHistoryReplay({
 
 <template>
   <div class="viewWrapper">
+    <header class="viewHead">
+      <div>
+        <h1 class="pageTitle">{{ uiText.pageTitle }}</h1>
+        <p class="helpText">{{ uiText.helpText }}</p>
+      </div>
+      <PageLanguageSelect :languages="pageLanguages" @change="setPageLanguages" />
+    </header>
+
     <div class="stickySearchSection">
-      <h1 class="pageTitle">{{ uiText.pageTitle }}</h1>
-      <p class="helpText">{{ uiText.helpText }}</p>
       <SearchBar
         v-model:keyword="keyword"
         v-model:selectedLanguage="selectedInputLanguage"
@@ -347,15 +368,21 @@ const { restoringHistory } = useSearchHistoryReplay({
         @search="onSearchClicked"
       />
 
-      <div class="filterBar topFilterBar">
-        <div class="filterItem filterItem--wide">
-          <span class="filterLabel">{{ uiText.storyPlaceholder }}</span>
-          <el-input v-model="textFilter" :placeholder="uiText.storyPlaceholder" clearable @keydown.enter="onSearchEnter($event, onSearchClicked)" />
+      <div class="filterBar">
+        <div class="filterItem">
+          <span class="filterLabel">标题或内容</span>
+          <el-input v-model="textFilter" placeholder="不限" clearable @keydown.enter="onSearchEnter($event, onSearchClicked)" />
         </div>
         <div class="filterItem">
           <span class="filterLabel">{{ uiText.createdVersion }}</span>
-          <el-select v-model="createdVersionFilter" :placeholder="uiText.createdVersion" clearable filterable>
+          <el-select v-model="createdVersionFilter" placeholder="不限" clearable filterable>
             <el-option v-for="version in createdVersionOptions" :key="`created-${version}`" :label="version" :value="version" />
+          </el-select>
+        </div>
+        <div class="filterItem">
+          <span class="filterLabel">{{ uiText.updatedVersion }}</span>
+          <el-select v-model="updatedVersionFilter" placeholder="不限" clearable filterable>
+            <el-option v-for="version in updatedVersionOptions" :key="`updated-${version}`" :label="version" :value="version" />
           </el-select>
         </div>
         <EntryHistoryControls
@@ -363,12 +390,6 @@ const { restoringHistory } = useSearchHistoryReplay({
           v-model:removedVersion="removedVersionFilter"
           @change="onSearchClicked"
         />
-        <div class="filterItem">
-          <span class="filterLabel">{{ uiText.updatedVersion }}</span>
-          <el-select v-model="updatedVersionFilter" :placeholder="uiText.updatedVersion" clearable filterable>
-            <el-option v-for="version in updatedVersionOptions" :key="`updated-${version}`" :label="version" :value="version" />
-          </el-select>
-        </div>
       </div>
 
       <ActiveFilterTags
@@ -386,10 +407,12 @@ const { restoringHistory } = useSearchHistoryReplay({
       <div v-else class="resultGrid cardGrid">
         <el-card v-for="avatar in avatarResults" :key="avatar.avatarId" class="resultCard cardPanel">
           <div class="cardTitle cardTitleText">{{ avatar.name }}</div>
-          <div class="cardMeta cardMetaText">{{ uiText.avatarId }}: {{ avatar.avatarId }}</div>
-          <el-button size="small" type="primary" @click="onAvatarClicked(avatar)">
-            {{ uiText.viewStories }}
-          </el-button>
+          <div class="cardMeta cardMetaText">{{ uiText.avatarId }} {{ avatar.avatarId }}</div>
+          <div class="cardActions">
+            <el-button size="small" type="primary" @click="onAvatarClicked(avatar)">
+              {{ uiText.viewStories }}
+            </el-button>
+          </div>
         </el-card>
       </div>
     </div>
@@ -410,16 +433,9 @@ const { restoringHistory } = useSearchHistoryReplay({
           :translate-obj="story"
           :keyword="highlightKeyword"
           :search-lang="selectedInputLanguage"
-          class="translate textResultItem"
+          :languages="chosenLanguages"
         />
       </div>
     </div>
   </div>
 </template>
-
-<style scoped>
-.topFilterBar {
-  grid-template-columns: minmax(0, 1.35fr) repeat(2, minmax(0, 1fr));
-}
-
-</style>

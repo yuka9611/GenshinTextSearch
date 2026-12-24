@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '@/api/keywordQuery'
 import SearchBar from '@/components/SearchBar.vue'
+import StylizedText from '@/components/StylizedText.vue'
 import ActiveFilterTags from '@/components/ActiveFilterTags.vue'
 import EntryHistoryControls from '@/components/EntryHistoryControls.vue'
 import EntryHistoryButton from '@/components/EntryHistoryButton.vue'
@@ -15,12 +16,11 @@ const router = useRouter()
 
 const uiText = {
   pageTitle: 'NPC 对话搜索',
-  helpLine1: '上方先按 NPC 名称、创建版本、更新版本筛选 NPC 本身。',
-  helpLine2: '选中 NPC 后，下方再按对话创建版本、更新版本筛选该 NPC 的非任务对话卡片。',
+  helpText: '先找到 NPC，再查看其任务之外的对话。',
   npcPlaceholder: '输入 NPC 名称',
   searchLanguage: '搜索语言',
-  npcCreatedVersion: 'NPC 创建版本',
-  npcUpdatedVersion: 'NPC 更新版本',
+  npcCreatedVersion: '创建版本',
+  npcUpdatedVersion: '更新版本',
   dialogueCreatedVersion: '对话创建版本',
   dialogueUpdatedVersion: '对话更新版本',
   emptyNpcInput: '请输入 NPC 名称或 NPC 版本',
@@ -371,12 +371,14 @@ const { restoringHistory } = useSearchHistoryReplay({
 
 <template>
   <div class="viewWrapper">
-    <div class="stickySearchSection">
-      <h1 class="pageTitle">{{ uiText.pageTitle }}</h1>
-      <div class="helpText">
-        <p>{{ uiText.helpLine1 }}</p>
-        <p>{{ uiText.helpLine2 }}</p>
+    <header class="viewHead">
+      <div>
+        <h1 class="pageTitle">{{ uiText.pageTitle }}</h1>
+        <p class="helpText">{{ uiText.helpText }}</p>
       </div>
+    </header>
+
+    <div class="stickySearchSection">
       <SearchBar
         v-model:keyword="npcKeyword"
         v-model:selectedLanguage="selectedInputLanguage"
@@ -390,13 +392,13 @@ const { restoringHistory } = useSearchHistoryReplay({
       <div class="filterBar">
         <div class="filterItem">
           <span class="filterLabel">{{ uiText.npcCreatedVersion }}</span>
-          <el-select v-model="npcCreatedVersionFilter" :placeholder="uiText.npcCreatedVersion" clearable filterable>
+          <el-select v-model="npcCreatedVersionFilter" placeholder="不限" clearable filterable>
             <el-option v-for="version in createdVersionOptions" :key="`npc-created-${version}`" :label="version" :value="version" />
           </el-select>
         </div>
         <div class="filterItem">
           <span class="filterLabel">{{ uiText.npcUpdatedVersion }}</span>
-          <el-select v-model="npcUpdatedVersionFilter" :placeholder="uiText.npcUpdatedVersion" clearable filterable>
+          <el-select v-model="npcUpdatedVersionFilter" placeholder="不限" clearable filterable>
             <el-option v-for="version in updatedVersionOptions" :key="`npc-updated-${version}`" :label="version" :value="version" />
           </el-select>
         </div>
@@ -428,16 +430,18 @@ const { restoringHistory } = useSearchHistoryReplay({
         >
           <div class="cardTitle cardTitleText">{{ npc.name }}</div>
           <div class="versionTags tagRow">
-            <span class="versionTag created">✦ {{ uiText.created }}: {{ resolveVersionValue(npc, 'created') }}</span>
-            <span v-if="showUpdatedVersionTag(npc)" class="versionTag updated">↻ {{ uiText.updated }}: {{ resolveVersionValue(npc, 'updated') }}</span>
+            <span class="versionTag">{{ uiText.created }} {{ resolveVersionValue(npc, 'created') }}</span>
+            <span v-if="showUpdatedVersionTag(npc)" class="versionTag">{{ uiText.updated }} {{ resolveVersionValue(npc, 'updated') }}</span>
           </div>
-          <el-button size="small" type="primary" @click="onNpcClicked(npc)">{{ uiText.viewDialogues }}</el-button>
-          <EntryHistoryButton
-            :entryHistoryId="npc.entryHistoryId"
-            :langCode="selectedInputLanguage"
-            :entryStatus="npc.entryStatus"
-            :removedVersion="npc.removedVersion"
-          />
+          <div class="cardActions">
+            <el-button size="small" type="primary" @click="onNpcClicked(npc)">{{ uiText.viewDialogues }}</el-button>
+            <EntryHistoryButton
+              :entryHistoryId="npc.entryHistoryId"
+              :langCode="selectedInputLanguage"
+              :entryStatus="npc.entryStatus"
+              :removedVersion="npc.removedVersion"
+            />
+          </div>
         </el-card>
       </div>
     </div>
@@ -449,13 +453,13 @@ const { restoringHistory } = useSearchHistoryReplay({
       <div class="filterBar dialogueFilterBar">
         <div class="filterItem">
           <span class="filterLabel">{{ uiText.dialogueCreatedVersion }}</span>
-          <el-select v-model="dialogueCreatedVersionFilter" :placeholder="uiText.dialogueCreatedVersion" clearable filterable>
+          <el-select v-model="dialogueCreatedVersionFilter" placeholder="不限" clearable filterable>
             <el-option v-for="version in createdVersionOptions" :key="`dialogue-created-${version}`" :label="version" :value="version" />
           </el-select>
         </div>
         <div class="filterItem">
           <span class="filterLabel">{{ uiText.dialogueUpdatedVersion }}</span>
-          <el-select v-model="dialogueUpdatedVersionFilter" :placeholder="uiText.dialogueUpdatedVersion" clearable filterable>
+          <el-select v-model="dialogueUpdatedVersionFilter" placeholder="不限" clearable filterable>
             <el-option v-for="version in updatedVersionOptions" :key="`dialogue-updated-${version}`" :label="version" :value="version" />
           </el-select>
         </div>
@@ -474,27 +478,29 @@ const { restoringHistory } = useSearchHistoryReplay({
       <el-empty v-if="dialogueLoaded && !loadingDialogues && dialogueGroups.length === 0" :description="dialogueEmptyDescription" />
       <div v-else class="resultGrid cardGrid cardGrid--wide">
         <el-card v-for="group in dialogueGroups" :key="group.groupKey" class="resultCard cardPanel dialogueCard">
-          <div class="cardTitle cardTitleText">{{ uiText.talkId }}: {{ group.talkId }}</div>
+          <div class="cardTitle cardTitleText">{{ uiText.talkId }} {{ group.talkId }}</div>
           <div v-if="group.dialogueIdFallback !== null && group.dialogueIdFallback !== undefined" class="cardMeta cardMetaText">
-            {{ uiText.dialogueId }}: {{ group.dialogueIdFallback }}
+            {{ uiText.dialogueId }} {{ group.dialogueIdFallback }}
           </div>
-          <div class="cardMeta cardMetaText">{{ uiText.lineCount }}: {{ group.lineCount }}</div>
+          <div class="cardMeta cardMetaText">{{ uiText.lineCount }} {{ group.lineCount }}</div>
           <div v-if="group.previewLines?.length" class="previewBlock">
             <div v-for="(line, index) in group.previewLines" :key="`${group.groupKey}-${index}`" class="previewLine">
-              {{ line }}
+              <StylizedText :text="line" />
             </div>
           </div>
           <div class="versionTags tagRow">
-            <span class="versionTag created">✦ {{ uiText.created }}: {{ resolveVersionValue(group, 'created') }}</span>
-            <span v-if="showUpdatedVersionTag(group)" class="versionTag updated">↻ {{ uiText.updated }}: {{ resolveVersionValue(group, 'updated') }}</span>
+            <span class="versionTag">{{ uiText.created }} {{ resolveVersionValue(group, 'created') }}</span>
+            <span v-if="showUpdatedVersionTag(group)" class="versionTag">{{ uiText.updated }} {{ resolveVersionValue(group, 'updated') }}</span>
           </div>
-          <el-button v-if="group.entryStatus !== 'removed'" size="small" type="primary" @click="gotoDialogueDetail(group)">{{ uiText.viewDetails }}</el-button>
-          <EntryHistoryButton
-            :entryHistoryId="group.entryHistoryId"
-            :langCode="selectedInputLanguage"
-            :entryStatus="group.entryStatus"
-            :removedVersion="group.removedVersion"
-          />
+          <div class="cardActions">
+            <el-button v-if="group.entryStatus !== 'removed'" size="small" type="primary" @click="gotoDialogueDetail(group)">{{ uiText.viewDetails }}</el-button>
+            <EntryHistoryButton
+              :entryHistoryId="group.entryHistoryId"
+              :langCode="selectedInputLanguage"
+              :entryStatus="group.entryStatus"
+              :removedVersion="group.removedVersion"
+            />
+          </div>
         </el-card>
       </div>
 
@@ -514,43 +520,24 @@ const { restoringHistory } = useSearchHistoryReplay({
 </template>
 
 <style scoped>
-.filterBar {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
 .dialogueFilterBar {
   margin-bottom: 12px;
 }
 
-.selectedCard {
-  box-shadow: 0 0 0 2px rgba(var(--theme-primary-rgb), 0.18), 0 18px 32px rgba(44, 57, 54, 0.10);
-}
-
-.dialogueCard {
-  min-height: 220px;
+.el-card.selectedCard {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
 }
 
 .previewBlock {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  min-height: 72px;
+  gap: 4px;
 }
 
 .previewLine {
-  color: var(--theme-text-muted);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.dialogueResultCount {
-  font-weight: 600;
-  color: var(--theme-text);
-}
-
-@media (max-width: 680px) {
-  .filterBar {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  line-height: 1.65;
 }
 </style>

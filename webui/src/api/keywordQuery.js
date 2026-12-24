@@ -2,6 +2,7 @@ import request from "@/utils/request";
 import axios from "axios";
 import { withCache } from "@/utils/requestCache";
 import { apiUrl } from "@/utils/apiUrl";
+import { withResultLanguages } from "@/utils/displayPreferences";
 
 const queryByKeyword = (
     keyword,
@@ -15,8 +16,8 @@ const queryByKeyword = (
     sourceType = "",
     requestOptions = {},
 ) => {
-    const { entryStatus, removedVersion, ...axiosOptions } = requestOptions;
-    return request.post("/api/keywordQuery", {
+    const { entryStatus, removedVersion, resultLanguages, ...axiosOptions } = requestOptions;
+    return request.post("/api/keywordQuery", withResultLanguages({
         keyword: keyword,
         langCode: langCode,
         speaker: speaker,
@@ -28,7 +29,7 @@ const queryByKeyword = (
         sourceType: sourceType,
         entryStatus: entryStatus || "current",
         removedVersion: removedVersion || "",
-    }, axiosOptions);
+    }, resultLanguages), axiosOptions);
 };
 
 /**
@@ -58,32 +59,32 @@ const getVoiceOver = async (voicePath, langCode) => {
     return ans.data;
 };
 
-const getTalkFromHash = withCache((textHash, searchLang, page = null, pageSize = 200) => {
-    return request.post("/api/getTalkFromHash", {
+const getTalkFromHash = withCache((textHash, searchLang, page = null, pageSize = 200, resultLanguages) => {
+    return request.post("/api/getTalkFromHash", withResultLanguages({
         "textHash": textHash,
         "searchLang": searchLang,
         "page": page,
         "pageSize": pageSize,
-    });
+    }, resultLanguages));
 });
 
-const getDialogueGroup = withCache((talkId, coopQuestId, dialogueIdFallback, searchLang, page = 1, pageSize = 200) => {
-    return request.post("/api/getDialogueGroup", {
+const getDialogueGroup = withCache((talkId, coopQuestId, dialogueIdFallback, searchLang, page = 1, pageSize = 200, resultLanguages) => {
+    return request.post("/api/getDialogueGroup", withResultLanguages({
         talkId: talkId,
         coopQuestId: coopQuestId,
         dialogueIdFallback: dialogueIdFallback,
         searchLang: searchLang,
         page: page,
         pageSize: pageSize,
-    });
+    }, resultLanguages));
 });
 
-const getSubtitleContext = withCache((fileName, subtitleId, searchLang) => {
-    return request.post("/api/getSubtitleContext", {
+const getSubtitleContext = withCache((fileName, subtitleId, searchLang, resultLanguages) => {
+    return request.post("/api/getSubtitleContext", withResultLanguages({
         "fileName": fileName,
         "subtitleId": subtitleId,
         "searchLang": searchLang
-    });
+    }, resultLanguages));
 });
 
 const searchByName = (
@@ -146,19 +147,19 @@ const searchAvatar = (keyword, langCode) => {
     });
 };
 
-const getAvatarVoices = withCache((avatarId, searchLang, entryStatus = "current", removedVersion = "", createdVersion = "", updatedVersion = "") => {
-    return request.post("/api/avatarVoice", {
+const getAvatarVoices = withCache((avatarId, searchLang, entryStatus = "current", removedVersion = "", createdVersion = "", updatedVersion = "", resultLanguages) => {
+    return request.post("/api/avatarVoice", withResultLanguages({
         avatarId: avatarId,
         searchLang: searchLang,
         entryStatus,
         removedVersion,
         createdVersion,
         updatedVersion,
-    });
+    }, resultLanguages));
 });
 
-const searchAvatarVoices = (titleKeyword, createdVersion, updatedVersion, searchLang, avatarIds, entryStatus = "current", removedVersion = "", avatarKeyword = "") => {
-    return request.post("/api/avatarVoiceSearch", {
+const searchAvatarVoices = (titleKeyword, createdVersion, updatedVersion, searchLang, avatarIds, entryStatus = "current", removedVersion = "", avatarKeyword = "", resultLanguages) => {
+    return request.post("/api/avatarVoiceSearch", withResultLanguages({
         titleKeyword: titleKeyword,
         createdVersion: createdVersion,
         updatedVersion: updatedVersion,
@@ -167,22 +168,22 @@ const searchAvatarVoices = (titleKeyword, createdVersion, updatedVersion, search
         avatarKeyword,
         entryStatus,
         removedVersion,
-    });
+    }, resultLanguages));
 };
 
-const getAvatarStories = withCache((avatarId, searchLang, entryStatus = "current", removedVersion = "", createdVersion = "", updatedVersion = "") => {
-    return request.post("/api/avatarStory", {
+const getAvatarStories = withCache((avatarId, searchLang, entryStatus = "current", removedVersion = "", createdVersion = "", updatedVersion = "", resultLanguages) => {
+    return request.post("/api/avatarStory", withResultLanguages({
         avatarId: avatarId,
         searchLang: searchLang,
         entryStatus,
         removedVersion,
         createdVersion,
         updatedVersion,
-    });
+    }, resultLanguages));
 });
 
-const searchAvatarStories = (titleKeyword, createdVersion, updatedVersion, searchLang, avatarIds, entryStatus = "current", removedVersion = "", avatarKeyword = "") => {
-    return request.post("/api/avatarStorySearch", {
+const searchAvatarStories = (titleKeyword, createdVersion, updatedVersion, searchLang, avatarIds, entryStatus = "current", removedVersion = "", avatarKeyword = "", resultLanguages) => {
+    return request.post("/api/avatarStorySearch", withResultLanguages({
         titleKeyword: titleKeyword,
         createdVersion: createdVersion,
         updatedVersion: updatedVersion,
@@ -191,24 +192,24 @@ const searchAvatarStories = (titleKeyword, createdVersion, updatedVersion, searc
         avatarKeyword,
         entryStatus,
         removedVersion,
-    });
+    }, resultLanguages));
 };
 
-const getReadableContent = withCache((readableId, fileName, searchLang) => {
-    return request.post("/api/getReadableContent", {
+const getReadableContent = withCache((readableId, fileName, searchLang, resultLanguages) => {
+    return request.post("/api/getReadableContent", withResultLanguages({
         readableId: readableId,
         fileName: fileName,
         searchLang: searchLang
-    });
+    }, resultLanguages));
 });
 
-const getQuestDialogues = withCache((questId, searchLang, page = 1, pageSize = 200) => {
-    return request.post("/api/getQuestDialogues", {
+const getQuestDialogues = withCache((questId, searchLang, page = 1, pageSize = 200, resultLanguages) => {
+    return request.post("/api/getQuestDialogues", withResultLanguages({
         questId: questId,
         searchLang: searchLang,
         page: page,
         pageSize: pageSize
-    });
+    }, resultLanguages));
 });
 
 const getEntityTexts = withCache((sourceTypeCode, entityId, searchLang) => {

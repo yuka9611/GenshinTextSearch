@@ -2,21 +2,16 @@
   <div class="viewWrapper pageShell settingsView">
     <h1 class="pageTitle">设置</h1>
 
-    <div class="helpText settingsHelpText">
-      <p>所有已经导入到数据库的文本语言会在此处显示。要导入新的语言，请关闭服务器，并使用导入工具。</p>
-      <p v-if="localFeaturesEnabled">所有游戏已下载的语言包会在此处显示。请进入游戏来管理语音包。</p>
-      <p v-if="localFeaturesEnabled">现在可以在这里直接选择游戏资源路径。</p>
-      <p v-else>当前为云端模式，本地资源和语音功能已隐藏；检索偏好可在此修改，登录后会按账号跨设备同步。</p>
-    </div>
+    <p v-if="!localFeaturesEnabled" class="helpText">当前为云端模式，不提供本地资源和语音功能。检索偏好登录后会随账号同步。</p>
 
     <el-form :label-width="120" label-position="left" class="settingsForm">
       <section class="settingsSection">
         <div class="sectionHeader">
-          <div class="sectionEyebrow">Search Defaults</div>
           <h2 class="sectionTitle">检索偏好</h2>
-          <p class="sectionDescription">统一管理默认输入语言、来源语言、结果语言和双子设定。</p>
+          <p class="sectionDescription">这里列出已导入数据库的语言。要增加语言，请先关闭服务器，再运行导入工具。</p>
         </div>
 
+        <div class="sectionFields">
         <el-form-item label="默认搜索语言">
           <el-select v-model="selectedInputLanguage" placeholder="选择语言" class="languageSelector" :disabled="!settingsWritable">
             <el-option v-for="(v, k) in supportedInputLanguage" :label="v" :value="k" :key="k" />
@@ -29,7 +24,7 @@
           </el-select>
         </el-form-item>
 
-        <el-form-item label="结果语言">
+        <el-form-item label="默认显示语言">
           <el-select
             v-model="transferComponentValue"
             multiple
@@ -37,7 +32,7 @@
             collapse-tags-tooltip
             filterable
             clearable
-            placeholder="选择结果语言"
+            placeholder="选择默认显示语言"
             class="languageSelector"
             :disabled="!settingsWritable"
           >
@@ -55,15 +50,16 @@
             <el-option v-for="(v, k) in twinList" :label="v.label" :value="v.value" :key="k" />
           </el-select>
         </el-form-item>
+        </div>
       </section>
 
       <section v-if="localFeaturesEnabled" class="settingsSection">
         <div class="sectionHeader">
-          <div class="sectionEyebrow">Assets</div>
           <h2 class="sectionTitle">资源与语音包</h2>
-          <p class="sectionDescription">校验游戏资源目录，并同步当前机器上已经安装的语音语言包。</p>
+          <p class="sectionDescription">播放语音需要读取本机的游戏文件。语音包请在游戏内下载或删除。</p>
         </div>
 
+        <div class="sectionFields">
         <el-form-item label="游戏资源路径">
           <div class="assetControls">
             <div class="assetPathRow">
@@ -83,18 +79,18 @@
               </el-input>
             </div>
             <div class="assetHint">
-              <span v-if="assetDirValid" class="ok">✅ 路径有效</span>
-              <span v-else class="bad">❌ 路径无效（请选择 GenshinImpact_Data 或包含 StreamingAssets 的目录）</span>
+              <span v-if="assetDirValid" class="ok">路径有效</span>
+              <span v-else class="bad">路径无效。请选择 GenshinImpact_Data，或包含 StreamingAssets 的目录。</span>
             </div>
           </div>
         </el-form-item>
 
         <el-form-item label="已安装语音包">
-          <div class="voiceRow statusCard">
+          <div class="voiceRow">
             <div class="voiceTop">
               <div class="voiceStatus">
-                <span v-if="assetDirValid" class="ok">✅ 已检测到资源目录</span>
-                <span v-else class="bad">❌ 资源目录无效（先选择目录）</span>
+                <span v-if="assetDirValid" class="ok">已检测到资源目录</span>
+                <span v-else class="bad">请先选择有效的资源目录</span>
               </div>
 
               <div class="voiceActions">
@@ -115,12 +111,10 @@
               </el-tag>
             </div>
 
-            <el-empty
-              v-else
-              description="未检测到语音包（请确认游戏里已下载语音，或目录层级是否正确）"
-            />
+            <p v-else class="voiceEmpty">没有检测到语音包。请确认游戏内已下载语音，且目录层级正确。</p>
           </div>
         </el-form-item>
+        </div>
       </section>
 
       <div v-if="settingsWritable" class="actionBar">
@@ -417,190 +411,110 @@ const save = async () => {
 }
 </script>
 
-<style>
+<style scoped>
 .settingsView {
-  gap: 18px;
+  max-width: 980px;
+  margin: 0;
 }
 
-.settingsHelpText {
-  margin: 20px 0 20px 0;
-}
-
-.settingsForm {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
+/* 每组：左侧说明，右侧控件 */
 .settingsSection {
-  padding: 20px;
-  border-radius: 24px;
-  border: 1px solid var(--theme-border);
-  background: rgba(255, 255, 255, 0.42);
-}
-
-.sectionHeader {
-  margin-bottom: 18px;
-}
-
-.sectionEyebrow {
-  color: var(--theme-primary);
-  font-size: 12px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  margin-bottom: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 260px) minmax(0, 1fr);
+  gap: 16px 48px;
+  padding: 28px 0 14px;
+  border-top: 1px solid var(--line-strong);
 }
 
 .sectionTitle {
-  color: var(--theme-ink);
-  font-family: var(--font-title);
-  font-size: 1.2rem;
-  margin-bottom: 6px;
-}
-
-.sectionDescription {
-  color: var(--theme-text-muted);
-  line-height: 1.7;
-}
-
-.languageSelector {
-  width: 260px;
-}
-
-.assetControls {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 100%;
-}
-
-.assetPathInput {
-  flex: 1 1 auto;
-  min-width: 0;
-  width: 100%;
-}
-
-.assetPathRow {
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-  width: 100%;
-}
-
-.statusCard {
-  padding: 14px 16px;
-  border-radius: 16px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.66), rgba(243, 231, 211, 0.40));
-  border: 1px solid var(--theme-border);
-}
-
-.assetPathInput :deep(.el-input__inner) {
-  color: var(--theme-text);
+  font-size: 1.0625rem;
   font-weight: 600;
 }
 
-.assetPathInput :deep(.el-input-group__append) {
-  padding: 0;
-  overflow: hidden;
-  background: rgba(255, 250, 242, 0.88);
+.sectionDescription {
+  margin-top: 4px;
+  color: var(--ink-2);
+  font-size: 0.875rem;
 }
 
-.assetPathPickerButton {
-  margin: 0;
-  height: 100%;
-  padding: 0 18px;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  transform: none;
+.languageSelector {
+  width: 280px;
+  max-width: 100%;
 }
 
-.assetPathPickerButton:hover,
-.assetPathPickerButton:focus-visible {
-  background: rgba(255, 255, 255, 0.42);
-  color: var(--theme-primary);
-  transform: none;
-}
-
-.assetHint {
-  font-size: 12px;
-}
-
-.ok {
-  color: var(--theme-success);
-}
-.bad {
-  color: var(--theme-danger);
-}
-
+.assetControls,
 .voiceRow {
   width: 100%;
 }
 
-.voiceTop {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: center;
-  margin-bottom: 10px;
+.assetPathInput :deep(.el-input-group__append) {
+  background: var(--sunken);
+  color: var(--ink);
 }
 
-.voiceStatus {
-  font-size: 12px;
+.assetHint,
+.voiceStatus,
+.voiceEmpty {
+  font-size: 0.8125rem;
+  line-height: 1.6;
+}
+
+.assetHint {
+  margin-top: 6px;
+}
+
+.voiceEmpty {
+  color: var(--ink-2);
+}
+
+.ok {
+  color: var(--success);
+}
+
+.bad {
+  color: var(--danger);
+}
+
+.voiceTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
 }
 
 .voiceTags {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-}
-
-.langPackTag {
-  margin-right: 0 !important;
+  gap: 6px;
+  margin-top: 6px;
 }
 
 .actionBar {
   display: flex;
   justify-content: flex-end;
-  padding-top: 4px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line-strong);
+}
+
+.actionBar .el-button {
+  min-width: 112px;
+}
+
+@media (max-width: 1024px) {
+  .settingsSection {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 680px) {
-  .settingsSection {
-    padding: 16px;
+  .settingsSection :deep(.el-form-item) {
+    display: block;
   }
 
-  .voiceTop {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .actionBar {
-    justify-content: stretch;
-  }
-
+  .languageSelector,
   .actionBar .el-button {
     width: 100%;
   }
 }
-
-/* Dark mode overrides */
-[data-theme="dark"] .settingsSection {
-    background: rgba(30, 40, 37, 0.42);
-}
-
-[data-theme="dark"] .statusCard {
-    background: linear-gradient(180deg, rgba(30, 40, 37, 0.66), rgba(22, 32, 30, 0.40));
-}
-
-[data-theme="dark"] .assetPathInput :deep(.el-input-group__append) {
-    background: rgba(30, 40, 37, 0.88);
-}
-
-[data-theme="dark"] .assetPathPickerButton:hover,
-[data-theme="dark"] .assetPathPickerButton:focus-visible {
-    background: rgba(42, 56, 52, 0.95);
-}
-
 </style>
