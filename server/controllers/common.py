@@ -4530,6 +4530,7 @@ def getQuestDialogues(
     questDescription = databaseHelper.getQuestDescription(questId, sourceLangCode)
     questLongDescription = databaseHelper.getQuestLongDescription(questId, sourceLangCode)
     stepTitleMap = databaseHelper.getQuestStepTitleMap(questId, sourceLangCode)
+    inferredTalkIds = databaseHelper.selectInferredQuestTalkIds(questId)
     created_raw, updated_raw = databaseHelper.getQuestVersionInfo(questId, sourceLangCode)
 
     if page < 1:
@@ -4548,6 +4549,7 @@ def getQuestDialogues(
         obj['dialogueId'] = dialogueId
         obj['talkId'] = talkId
         obj['stepTitle'] = stepTitleMap.get(talkId) or ""
+        obj['isWalkingDialogue'] = talkId in inferredTalkIds
         dialogues.append(obj)
 
     return {
@@ -4596,6 +4598,8 @@ def getTalkFromHash(
         questId = coopQuestId // 100
         questCompleteName = databaseHelper.getCoopTalkQuestName(coopQuestId, sourceLangCode)
 
+    questInferred = questId is not None and talkId in databaseHelper.selectInferredQuestTalkIds(questId)
+
     safe_page_size = max(1, int(page_size) if page_size else 200)
     total = databaseHelper.countTalkContent(talkId, coopQuestId)
     if page is None:
@@ -4643,6 +4647,7 @@ def getTalkFromHash(
     ans = {
         "talkQuestName": questCompleteName,
         "questId": questId,
+        "questInferred": questInferred,
         "talkId": talkId,
         "dialogues": dialogues,
         "total": total,

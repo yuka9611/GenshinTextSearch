@@ -32,6 +32,7 @@ from version_control import (
     rebuild_version_catalog,
     set_current_version,
 )
+from quest_free_talk import refresh_inferred_quest_talks
 from quest_version_provenance import (
     prepare_manual_created_version_overrides,
     refresh_quest_text_versions,
@@ -1627,6 +1628,7 @@ def run_diff_update(
         "talk_cleanup",
         "quest",
         "quest_by_textmap",
+        "walking_dialogue",
         "core_tables",
         "entity_sources",
         "voice",
@@ -1710,6 +1712,10 @@ def run_diff_update(
     if not stage_done("quest_by_textmap"):
         _process_quest_by_textmap_stage(plan, target_version)
         mark_stage("quest_by_textmap")
+
+    if not stage_done("walking_dialogue"):
+        refresh_inferred_quest_talks(commit=True)
+        mark_stage("walking_dialogue")
 
     if not stage_done("core_tables"):
         _process_core_tables_stage(plan, target_version)

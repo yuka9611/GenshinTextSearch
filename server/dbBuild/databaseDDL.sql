@@ -156,7 +156,8 @@ create table questTalk
     questId integer,
     talkId  integer,
     stepTitleTextMapHash integer,
-    coopQuestId integer not null default 0
+    coopQuestId integer not null default 0,
+    isInferred integer not null default 0
 );
 
 create unique index questTalk_questId_talkId_coopQuestId_uindex

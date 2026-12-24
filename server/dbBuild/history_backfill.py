@@ -37,6 +37,7 @@ from quest_hash_map_utils import (
     count_unresolved_quest_versions as _count_unresolved_quest_versions,
     refresh_all_quest_hash_map as _refresh_all_quest_hash_map,
     unresolved_created_quest_ids as _unresolved_created_quest_ids,
+    stated_links_only_sql,
 )
 from quest_version_provenance import (
     QUEST_CREATED_VERSION_OVERRIDE_TABLE,
@@ -2663,6 +2664,7 @@ def apply_quest_version_delta_from_textmap(
                                 JOIN _changed_textmap_hash c ON c.hash = d.textHash
                                 JOIN textMap tm ON tm.hash = d.textHash AND tm.lang = ?
                                 WHERE {dialogue_not_excluded_sql}
+                                {stated_links_only_sql(cursor, "qt")}
                             )
                         )
                         ON CONFLICT(questId, lang) DO UPDATE SET

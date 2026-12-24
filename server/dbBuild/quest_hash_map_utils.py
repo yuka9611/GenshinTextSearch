@@ -19,6 +19,15 @@ TALK_DIALOGUE_LINK_TABLE = "talk_dialogue_link"
 TALK_DIALOGUE_CONTENT_TABLE = "talk_dialogue_content"
 
 
+def has_inferred_column(cursor) -> bool:
+    return any(row[1] == "isInferred" for row in cursor.execute("PRAGMA table_info(questTalk)").fetchall())
+
+
+def stated_links_only_sql(cursor, alias: str = "questTalk") -> str:
+    """Return an ``AND`` clause that leaves out the inferred links."""
+    return f" AND {alias}.isInferred=0" if has_inferred_column(cursor) else ""
+
+
 def _table_exists(cursor, table_name: str) -> bool:
     row = cursor.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1",
@@ -193,7 +202,9 @@ def refresh_quest_hash_map_for_talk_ids(
         SELECT DISTINCT qt.questId
         FROM questTalk qt
         JOIN _qhm_target_talk_id t ON t.talkId = qt.talkId
+        WHERE 1=1
         """
+        + stated_links_only_sql(cursor, "qt")
     )
     count_row = cursor.execute(
         "SELECT COUNT(*) FROM _qhm_target_quest_id"
@@ -243,7 +254,8 @@ def refresh_dialogue_hash_map_for_quest_ids(
          AND c.coopQuestId=coalesce(qt.coopQuestId,0)
         JOIN textMap tm ON tm.hash=c.textHash
         WHERE c.textHash IS NOT NULL AND c.textHash<>0
-        """,
+        """
+        + stated_links_only_sql(cursor, "qt"),
         (QUEST_HASH_SOURCE_TYPE_DIALOGUE,),
     )
     return len(normalized_ids)
@@ -275,7 +287,9 @@ def refresh_dialogue_hash_map_for_talk_ids(
         SELECT DISTINCT qt.questId
         FROM questTalk qt
         JOIN _qhm_target_talk_id target ON target.talkId=qt.talkId
+        WHERE 1=1
         """
+        + stated_links_only_sql(cursor, "qt")
     ).fetchall()
     return refresh_dialogue_hash_map_for_quest_ids(
         cursor,
@@ -391,6 +405,7 @@ def _refresh_quest_hash_map_by_target_table(cursor):
         WHERE d.textHash IS NOT NULL
           AND d.textHash <> 0
         """
+        + stated_links_only_sql(cursor, "qt")
         + dialogue_exclusion_sql,
         (QUEST_HASH_SOURCE_TYPE_DIALOGUE, *dialogue_exclusion_params),
     )

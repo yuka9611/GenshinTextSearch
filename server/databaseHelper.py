@@ -7263,6 +7263,15 @@ def selectQuestTalkIds(questId: int):
         return [row[0] for row in cursor.fetchall()]
 
 
+def selectInferredQuestTalkIds(questId: int) -> set[int]:
+    """Walking dialogue tied to the quest by its number, not by the quest file."""
+    if not _table_has_column("questTalk", "isInferred"):
+        return set()
+    with closing(conn.cursor()) as cursor:
+        cursor.execute("select talkId from questTalk where questId=? and isInferred=1", (questId,))
+        return {row[0] for row in cursor.fetchall()}
+
+
 def countQuestDialogues(questId: int) -> int:
     with closing(conn.cursor()) as cursor:
         use_text_filter = _table_exists("textMap")
@@ -7313,6 +7322,13 @@ def selectQuestDialoguesPaged(
     limit: int | None = None,
     offset: int | None = None,
 ):
+    # Walking dialogue has no known step, so it follows the quest's own talks.
+    inferred = "isInferred" if _table_has_column("questTalk", "isInferred") else "0"
+    quest_talks = (
+        "(select talkId, coalesce(coopQuestId, 0) as coopQuestId, "
+        f"min({inferred}) as isInferred from questTalk where questId=? "
+        "group by talkId, coalesce(coopQuestId, 0)) qt "
+    )
     with closing(conn.cursor()) as cursor:
         use_text_filter = _table_exists("textMap")
         source_lang = config.getSourceLanguage() if use_text_filter else None
@@ -7324,7 +7340,7 @@ def selectQuestDialoguesPaged(
         if _has_talk_dialogue_link_table():
             sql = (
                 "select d.textHash, d.talkerType, d.talkerId, d.dialogueId, qt.talkId "
-                "from (select distinct talkId, coalesce(coopQuestId, 0) as coopQuestId from questTalk where questId=?) qt "
+                "from " + quest_talks
                 + _quest_talk_dialogue_join_sql("qt", "d", "tdl")
                 + (
                     "left join textMap dialogueText on d.textHash = dialogueText.hash and dialogueText.lang = ? "
@@ -7332,13 +7348,13 @@ def selectQuestDialoguesPaged(
                     else ""
                 )
                 + f"where {dialogue_filter_sql} "
-                + "order by qt.coopQuestId, qt.talkId, d.dialogueId"
+                + "order by qt.isInferred, qt.coopQuestId, qt.talkId, d.dialogueId"
             )
         else:
             sql = (
                 "select d.textHash, d.talkerType, d.talkerId, d.dialogueId, d.talkId "
                 "from dialogue d "
-                "join (select distinct talkId, coalesce(coopQuestId, 0) as coopQuestId from questTalk where questId=?) qt "
+                "join " + quest_talks +
                 "on qt.talkId = d.talkId "
                 "and ("
                 + _quest_talk_dialogue_join_condition("qt", "d")
@@ -7349,7 +7365,7 @@ def selectQuestDialoguesPaged(
                     else ""
                 )
                 + f"where {dialogue_filter_sql} "
-                "order by qt.coopQuestId, d.talkId, d.dialogueId"
+                "order by qt.isInferred, qt.coopQuestId, d.talkId, d.dialogueId"
             )
         params = [questId]
         if use_text_filter:

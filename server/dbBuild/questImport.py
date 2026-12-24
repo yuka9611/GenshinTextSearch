@@ -14,6 +14,10 @@ from import_utils import (
     print_skip_summary as _print_skip_summary,
     print_summary as _print_issue_summary,
 )
+from quest_free_talk import (
+    ensure_inferred_column as _ensure_inferred_column,
+    refresh_inferred_quest_talks,
+)
 from quest_hash_map_utils import (
     TALK_DIALOGUE_CONTENT_TABLE as _TALK_DIALOGUE_CONTENT_TABLE,
     ensure_quest_hash_map_schema as _ensure_quest_hash_map_schema,
@@ -22,6 +26,7 @@ from quest_hash_map_utils import (
     refresh_dialogue_hash_map_for_talk_ids as _refresh_dialogue_hash_map_for_talk_ids,
     refresh_quest_hash_map_for_quest_ids as _refresh_quest_hash_map_for_quest_ids,
     refresh_quest_hash_map_for_talk_ids as _refresh_quest_hash_map_for_talk_ids,
+    stated_links_only_sql as _stated_links_only_sql,
 )
 from quest_version_provenance import (
     QUEST_CREATED_VERSION_OVERRIDE_TABLE,
@@ -363,6 +368,7 @@ def _ensure_quest_version_tables(cursor):
     if "coopQuestId" not in quest_talk_columns:
         cursor.execute("ALTER TABLE questTalk ADD COLUMN coopQuestId INTEGER NOT NULL DEFAULT 0")
         cursor.execute("UPDATE questTalk SET coopQuestId = 0 WHERE coopQuestId IS NULL")
+    _ensure_inferred_column(cursor)
     cursor.execute("DROP INDEX IF EXISTS questTalk_questId_talkId_uindex")
     cursor.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS questTalk_questId_talkId_coopQuestId_uindex "
@@ -537,9 +543,10 @@ def _build_quest_talk_insert_sql(*, upsert_step_title: bool = False) -> str:
     if upsert_step_title:
         sql += (
             " ON CONFLICT(questId, talkId, coopQuestId) DO UPDATE SET "
-            "stepTitleTextMapHash=coalesce(excluded.stepTitleTextMapHash, questTalk.stepTitleTextMapHash) "
-            "WHERE excluded.stepTitleTextMapHash IS NOT NULL "
-            "AND NOT (questTalk.stepTitleTextMapHash IS excluded.stepTitleTextMapHash)"
+            "stepTitleTextMapHash=coalesce(excluded.stepTitleTextMapHash, questTalk.stepTitleTextMapHash), "
+            "isInferred=0 "
+            "WHERE questTalk.isInferred=1 OR (excluded.stepTitleTextMapHash IS NOT NULL "
+            "AND NOT (questTalk.stepTitleTextMapHash IS excluded.stepTitleTextMapHash))"
         )
     return sql
 
@@ -558,6 +565,7 @@ def _fetch_existing_quest_talk_rows(cursor, quest_id: int, *, scope: str = QUEST
         "SELECT talkId, stepTitleTextMapHash, coalesce(coopQuestId, 0) "
         "FROM questTalk WHERE questId=?"
         + where_sql
+        + _stated_links_only_sql(cursor)
         + " ORDER BY coalesce(coopQuestId, 0), talkId",
         (quest_id, *params),
     ).fetchall()
@@ -3202,6 +3210,8 @@ def runQuestOnly(
             "missing_title_count": 0,
             "no_talk_count": 0,
         }
+
+    refresh_inferred_quest_talks(commit=True)
 
     result = dict(quest_stats or {})
     result["hangout_row_count"] = int(hangout_stats.get("hangout_row_count", 0) or 0)

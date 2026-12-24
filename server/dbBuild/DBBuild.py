@@ -707,6 +707,8 @@ def main(
                 )
             elif stage == "version_catalog":
                 _run_stage(stage_timer, stage, rebuild_version_catalog, skip_asking=True)
+    # Quest titles are needed here, so this follows the TextMap stage.
+    questImport.refresh_inferred_quest_talks(commit=True)
     provenance_cursor = conn.cursor()
     try:
         text_provenance_stats = refresh_quest_text_versions(provenance_cursor)

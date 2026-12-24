@@ -45,7 +45,8 @@ def _create_textmap_and_quest_talk_tables(connection: sqlite3.Connection):
             questId INTEGER,
             talkId INTEGER,
             stepTitleTextMapHash INTEGER,
-            coopQuestId INTEGER NOT NULL DEFAULT 0
+            coopQuestId INTEGER NOT NULL DEFAULT 0,
+            isInferred INTEGER NOT NULL DEFAULT 0
         )
         """
     )

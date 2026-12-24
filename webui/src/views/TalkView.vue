@@ -40,6 +40,8 @@ const UI_TEXT = Object.freeze({
     unknown: "未知",
     version: "版本",
     talkId: "对话 ID",
+    walkingDialogue: "途中对白",
+    inferredQuest: "按对话编号推断",
     audioUnavailable: "当前语言暂无语音",
     audioMissing: "未找到语音文件",
     noPlayableAudio: "当前语言没有可播放的语音",
@@ -48,6 +50,7 @@ const UI_TEXT = Object.freeze({
 const route = useRoute()
 const keyword = ref("")
 const questName = ref(UI_TEXT.taskText)
+const questInferred = ref(false)
 const textHash = ref(0)
 const dialogues = ref([])
 const isReadable = ref(false)
@@ -120,6 +123,7 @@ const reloadPage = () => {
     playVoiceButtonDict = {}
     playableDialogueIdList = []
     questName.value = UI_TEXT.taskText
+    questInferred.value = false
     dialogues.value = []
     readableTitle.value = ""
     readableFileName.value = ""
@@ -281,6 +285,7 @@ const reloadTalk = (useCurrentPage = true) => {
         dialogues.value = talkContents.dialogues
         questDescription.value = ""
         questLongDescription.value = ""
+        questInferred.value = Boolean(talkContents.questInferred)
         currentTalkId.value = talkContents.talkId ?? null
         currentQuestId.value = talkContents.questId ?? null
         currentDialogueId.value = null
@@ -691,7 +696,9 @@ onDeactivated(() => {
         <div class="detailHero">
             <div class="detailHeroMain">
                 <h1 class="pageTitle">{{ isReadable ? UI_TEXT.pageTitleReadable : UI_TEXT.pageTitleDialogue }}</h1>
-                <p v-if="!isReadable" class="detailSourceLine">{{ UI_TEXT.source }}: {{ questName }}</p>
+                <p v-if="!isReadable" class="detailSourceLine">{{ UI_TEXT.source }}: {{ questName }}
+                    <el-tag v-if="questInferred" size="small" type="info">{{ UI_TEXT.inferredQuest }}</el-tag>
+                </p>
                 <p v-else class="detailSourceLine">
                     {{ UI_TEXT.source }}: {{ readableTitle }}
                     <span v-if="readableFileName" class="detailSourceFile">({{ readableFileName }})</span>
@@ -794,7 +801,11 @@ onDeactivated(() => {
             <div class="dialogueGroups">
                 <div v-for="group in dialogueGroups" :key="group.talkId || 'single'" class="dialogueGroup">
                     <h3 v-if="group.talkId" class="dialogueGroupTitle">
-                        {{ group.stepTitle || `${UI_TEXT.talkId}: ${group.talkId}` }}
+                        <template v-if="group.rows[0]?.isWalkingDialogue">
+                            {{ UI_TEXT.walkingDialogue }} · {{ UI_TEXT.talkId }}: {{ group.talkId }}
+                            <el-tag size="small" type="info">{{ UI_TEXT.inferredQuest }}</el-tag>
+                        </template>
+                        <template v-else>{{ group.stepTitle || `${UI_TEXT.talkId}: ${group.talkId}` }}</template>
                     </h3>
                     <el-table :data="group.rows" :row-class-name="tableRowClassName">
                         <el-table-column prop="talker" :label="UI_TEXT.speaker" width="110" />

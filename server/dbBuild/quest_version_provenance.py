@@ -14,6 +14,8 @@ import os
 from collections.abc import Mapping
 from typing import Iterable
 
+from quest_hash_map_utils import stated_links_only_sql
+
 
 QUEST_CREATED_VERSION_OVERRIDE_TABLE = "quest_created_version_override"
 QUEST_VERSION_OVERRIDE_AUDIT_TABLE = "quest_version_override_audit"
@@ -168,6 +170,7 @@ def _association_sql(cursor, target_table: str = "_quest_text_target") -> list[s
                 "WHERE qts.titleTextMapHash IS NOT NULL AND qts.titleTextMapHash<>0"
             )
     if _table_exists(cursor, "dialogue") and _table_exists(cursor, "questTalk"):
+        stated_only = stated_links_only_sql(cursor, "qt")
         dialogue_columns = _table_columns(cursor, "dialogue")
         qt_columns = _table_columns(cursor, "questTalk")
         if "textHash" in dialogue_columns and {"talkId", "questId"}.issubset(qt_columns):
@@ -182,7 +185,7 @@ def _association_sql(cursor, target_table: str = "_quest_text_target") -> list[s
                     f"FROM questTalk qt JOIN {target_table} target ON target.questId=qt.questId "
                     "JOIN talk_dialogue_content d "
                     "ON d.talkId=qt.talkId AND d.coopQuestId=coalesce(qt.coopQuestId,0) "
-                    "WHERE d.textHash IS NOT NULL AND d.textHash<>0"
+                    "WHERE d.textHash IS NOT NULL AND d.textHash<>0" + stated_only
                 )
                 return fragments
             coop_join = ""
@@ -195,7 +198,7 @@ def _association_sql(cursor, target_table: str = "_quest_text_target") -> list[s
                 f"SELECT qt.questId, d.textHash, 'direct_dialogue' "
                 f"FROM questTalk qt JOIN {target_table} target ON target.questId=qt.questId "
                 f"JOIN dialogue d ON d.talkId=qt.talkId{coop_join} "
-                "WHERE d.textHash IS NOT NULL AND d.textHash<>0"
+                "WHERE d.textHash IS NOT NULL AND d.textHash<>0" + stated_only
             )
             if _table_exists(cursor, "talk_dialogue_link") and "dialogueId" in dialogue_columns:
                 link_columns = _table_columns(cursor, "talk_dialogue_link")
@@ -209,7 +212,7 @@ def _association_sql(cursor, target_table: str = "_quest_text_target") -> list[s
                     f"FROM questTalk qt JOIN {target_table} target ON target.questId=qt.questId "
                     f"JOIN talk_dialogue_link tdl {link_join} "
                     "JOIN dialogue d ON d.dialogueId=tdl.dialogueId "
-                    "WHERE d.textHash IS NOT NULL AND d.textHash<>0"
+                    "WHERE d.textHash IS NOT NULL AND d.textHash<>0" + stated_only
                 )
     return fragments
 
