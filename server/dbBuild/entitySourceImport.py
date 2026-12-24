@@ -662,7 +662,8 @@ def _classify_material(row: dict[str, Any], overrides: dict[str, tuple[int, int]
     if food_quality and food_quality != "FOOD_QUALITY_NONE":
         return SOURCE_TYPE_FOOD, SUB_NONE
 
-    material_type = str(row.get("materialType") or "").strip()
+    # Some releases leave out this default value instead of writing it.
+    material_type = str(row.get("materialType") or "").strip() or "MATERIAL_NONE"
     if overrides and material_type in overrides:
         val = overrides[material_type]
         if val != "skip" and isinstance(val, (list, tuple)) and len(val) == 2:
@@ -1958,6 +1959,41 @@ def importEntitySources(*, commit: bool = True, batch_size: int = DEFAULT_BATCH_
         conn.commit()
 
 
+def _move_reclassified_materials(cursor, data: dict[str, Any], overrides: dict[str, tuple[int, int]] | None) -> int:
+    """Move rows of materials now listed under another category, keeping their first version."""
+    material_types = {code for code, _sub in MATERIAL_TYPE_TO_CATEGORY.values()} | {SOURCE_TYPE_FOOD, SOURCE_TYPE_ITEM}
+    wanted = {row[2]: (row[1], row[5]) for row in _iter_material_mappings(data["materials"], data["codex_desc_map"], overrides)}
+    current = build_entity_key_set(data, overrides)
+    marks = ",".join("?" for _ in material_types)
+    stale = [
+        (code, entity_id) for code, entity_id in cursor.execute(
+            f"SELECT DISTINCT source_type_code, entity_id FROM text_source_entity WHERE source_type_code IN ({marks})",
+            sorted(material_types),
+        ).fetchall()
+        if entity_id in wanted and (code, entity_id) not in current
+    ]
+    for old_code, entity_id in stale:
+        code, sub_category = wanted[entity_id]
+        first = cursor.execute(
+            "SELECT e.created_version_id FROM text_source_entity e LEFT JOIN version_dim vd ON vd.id=e.created_version_id "
+            "WHERE e.entity_id=? AND e.source_type_code IN (?,?) AND e.created_version_id IS NOT NULL "
+            "ORDER BY COALESCE(vd.version_sort_key, 2147483647), e.created_version_id LIMIT 1",
+            (entity_id, old_code, code),
+        ).fetchone()
+        cursor.execute(
+            "UPDATE OR IGNORE text_source_entity SET source_type_code=?, sub_category=? "
+            "WHERE source_type_code=? AND entity_id=?", (code, sub_category, old_code, entity_id),
+        )
+        cursor.execute("DELETE FROM text_source_entity WHERE source_type_code=? AND entity_id=?", (old_code, entity_id))
+        cursor.execute(
+            "UPDATE text_source_entity SET created_version_id=? WHERE source_type_code=? AND entity_id=?",
+            (first[0] if first else None, code, entity_id),
+        )
+    if stale:
+        print(f"  已重新归类的材料: {len(stale)}")
+    return len(stale)
+
+
 def insertEntitySourcesDelta(*, commit: bool = True, batch_size: int = DEFAULT_BATCH_SIZE, interactive: bool = True):
     cursor = conn.cursor()
     try:
@@ -1971,6 +2007,7 @@ def insertEntitySourcesDelta(*, commit: bool = True, batch_size: int = DEFAULT_B
         overrides = check_and_classify_interactive(data["materials"], interactive=interactive)
         _refresh_gcg_synthetic_textmap(cursor, data, version_id)
         _clear_gcg_skill_entity_sources(cursor)
+        _move_reclassified_materials(cursor, data, overrides)
 
         sql = (
             "INSERT INTO text_source_entity(text_hash, source_type_code, entity_id, title_hash, extra, sub_category, created_version_id) "

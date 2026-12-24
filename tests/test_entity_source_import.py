@@ -1902,3 +1902,39 @@ def test_map_entities_import_into_sqlite_without_pk_collisions():
         assert connection.execute("SELECT COUNT(*) FROM text_source_entity").fetchone()[0] == len(rows)
     finally:
         connection.close()
+
+
+def test_delta_import_moves_materials_whose_default_type_is_left_out(monkeypatch):
+    connection = sqlite3.connect(":memory:")
+    _create_entity_version_tables(connection)
+    item = entitySourceImport.SOURCE_TYPE_ITEM
+    material, _sub = entitySourceImport.MATERIAL_TYPE_TO_CATEGORY["MATERIAL_NONE"]
+    connection.executemany(
+        "INSERT INTO text_source_entity(text_hash, source_type_code, entity_id, title_hash, extra, sub_category, created_version_id) "
+        "VALUES (?,?,?,?,1,0,?)",
+        # 101 is listed twice, 102 only under the wrong category; 900 has left the source data.
+        [(21, item, 101, 11, 1), (21, material, 101, 11, 2), (22, item, 102, 12, 1), (29, item, 900, 19, 1)],
+    )
+    data = {
+        "materials": [
+            {"id": 101, "nameTextMapHash": 11, "descTextMapHash": 21},
+            {"id": 102, "nameTextMapHash": 12, "descTextMapHash": 22, "materialType": "MATERIAL_NONE"},
+        ],
+        "describe_title_map": {}, "codex_desc_map": {},
+    }
+    for name in ("furnitures", "costumes", "suits", "emojis", "poses", "effects", "halls", "hall_facilities",
+                 "avatar_costumes", "weapons", "reliquaries", "codex", "achievements", "viewpoints", "dungeons",
+                 "loading_tips", "gcg_cards", "gcg_chars", "gcg_skills"):
+        data[name] = []
+    monkeypatch.setattr(entitySourceImport, "conn", connection)
+    monkeypatch.setattr(entitySourceImport, "ensure_version_schema", lambda: None)
+    monkeypatch.setattr(entitySourceImport, "get_current_version", lambda: "Version 2.0")
+    monkeypatch.setattr(entitySourceImport, "get_or_create_version_id", lambda version: 2)
+    monkeypatch.setattr(entitySourceImport, "check_and_classify_interactive", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(entitySourceImport, "_load_all_entity_data", lambda _root: data)
+
+    entitySourceImport.insertEntitySourcesDelta(commit=False, interactive=False)
+
+    assert connection.execute(
+        "SELECT source_type_code, entity_id, created_version_id FROM text_source_entity ORDER BY entity_id"
+    ).fetchall() == [(material, 101, 1), (material, 102, 1), (item, 900, 1)]
