@@ -17,7 +17,7 @@ import ActiveFilterTags from '@/components/ActiveFilterTags.vue'
 import formatText from '@/utils/formatText'
 import useDisplayPreferenceRefresh from '@/composables/useDisplayPreferenceRefresh'
 import useSearchHistoryReplay from '@/composables/useSearchHistoryReplay'
-import { matchesSearchTerms } from '@/utils/searchTerms'
+import { filterSearchEntries } from '@/utils/searchTerms'
 
 const uiText = {
   pageTitle: '角色语音搜索',
@@ -74,7 +74,6 @@ const {
   searchSummary,
   createdVersionFilter,
   updatedVersionFilter,
-  normalizeText,
   normalizeVersion,
   getNormalizedEntryVersion,
   isSameCreatedUpdatedVersion,
@@ -103,6 +102,7 @@ const {
 
 const categoryFilter = ref('all')
 const textFilter = ref('')
+const globalSearchKeyword = ref('')
 const selectedVoiceLanguage = ref('')
 
 const showPlayer = ref(false)
@@ -147,11 +147,10 @@ const categories = computed(() => {
 
 const filteredVoices = computed(() => {
   const category = categoryFilter.value
-  const text = normalizeText(textFilter.value)
   const createdVersion = normalizeVersion(createdVersionFilter.value)
   const updatedVersion = normalizeVersion(updatedVersionFilter.value)
 
-  return voiceEntries.value.filter((entry) => {
+  const candidates = voiceEntries.value.filter((entry) => {
     if (category !== 'all') {
       const entryCategory = deriveCategory(entry.voiceTitle || '')
       if (entryCategory !== category) return false
@@ -168,18 +167,15 @@ const filteredVoices = computed(() => {
       if (isSameCreatedUpdatedVersion(entry)) return false
     }
 
-    if (!text) return true
-
-    const title = normalizeText(entry.voiceTitle || '')
-    if (matchesSearchTerms(title, textFilter.value)) return true
-
-    const translates = entry.translates || {}
-    for (const key of Object.keys(translates)) {
-      const content = normalizeText(translates[key] || '')
-      if (matchesSearchTerms(content, textFilter.value)) return true
-    }
-    return false
+    return true
   })
+  if (useGlobalVoiceEntries.value && textFilter.value.trim() === globalSearchKeyword.value) {
+    return candidates
+  }
+  return filterSearchEntries(candidates, textFilter.value, (entry) => [
+    entry.voiceTitle,
+    ...Object.values(entry.translates || {}),
+  ])
 })
 
 const isVoiceAvailableForEntry = (entry, langCode) => {
@@ -278,10 +274,12 @@ const onSearchClicked = async () => {
       createdVersionFilter.value,
       updatedVersionFilter.value,
       selectedInputLanguage.value,
+      matchedAvatarIds === null ? undefined : [...matchedAvatarIds],
     )
     const ans = response.json
     const contents = ans.contents || {}
     const scopedVoices = filterEntriesByMatchedAvatarIds(contents.voices || [], matchedAvatarIds)
+    globalSearchKeyword.value = titleKeyword
     showGlobalEntries(scopedVoices)
 
     searchSummary.value = formatText(uiText.filteredAvatarSummary, {

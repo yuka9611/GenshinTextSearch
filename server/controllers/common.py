@@ -5,7 +5,7 @@ import os
 import re
 import unicodedata
 import zlib
-from functools import lru_cache
+from functools import lru_cache, wraps
 from typing import TypedDict
 
 import databaseHelper
@@ -14,6 +14,27 @@ import languagePackReader
 import config
 import placeholderHandler
 from utils.cache import search_cache
+
+
+def _prefer_punctuation(has_matches, *, keyword_name="keyword"):
+    """Choose the matching mode after applying all filters and counting results."""
+    def decorate(search):
+        @wraps(search)
+        def wrapped(*args, **kwargs):
+            if args:
+                return fts_tokenizer.search_with_punctuation(
+                    args[0], lambda keyword: search(keyword, *args[1:], **kwargs), has_matches
+                )
+            return fts_tokenizer.search_with_punctuation(
+                kwargs.get(keyword_name),
+                lambda keyword: search(**{**kwargs, keyword_name: keyword}),
+                has_matches,
+            )
+
+        return wrapped
+
+    return decorate
+
 
 _QUEST_SOURCE_TYPE_LABELS = {
     "AQ": "魔神任务",
@@ -55,7 +76,7 @@ def _count_dialogue_by_talker_type_cached(
     )
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=1024, typed=True)
 def _count_dialogue_by_talker_and_keyword_cached(
     speaker_keyword: str,
     keyword: str,
@@ -72,7 +93,7 @@ def _count_dialogue_by_talker_and_keyword_cached(
     )
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=1024, typed=True)
 def _count_dialogue_by_talker_type_and_keyword_cached(
     talker_type: str,
     keyword: str,
@@ -89,7 +110,7 @@ def _count_dialogue_by_talker_type_and_keyword_cached(
     )
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=1024, typed=True)
 def _count_fetter_by_speaker_and_keyword_cached(
     speaker_keyword: str,
     keyword: str,
@@ -136,7 +157,7 @@ def _count_story_by_speaker_keyword_cached(
     )
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=1024, typed=True)
 def _count_story_by_speaker_and_keyword_cached(
     speaker_keyword: str,
     keyword: str,
@@ -153,7 +174,7 @@ def _count_story_by_speaker_and_keyword_cached(
     )
 
 
-@lru_cache(maxsize=2048)
+@lru_cache(maxsize=2048, typed=True)
 def _count_textmap_from_keyword_cached(
     keyword: str,
     lang_code: int,
@@ -168,7 +189,7 @@ def _count_textmap_from_keyword_cached(
     )
 
 
-@lru_cache(maxsize=2048)
+@lru_cache(maxsize=2048, typed=True)
 def _count_textmap_from_keyword_voice_cached(
     keyword: str,
     lang_code: int,
@@ -185,7 +206,7 @@ def _count_textmap_from_keyword_voice_cached(
     )
 
 
-@lru_cache(maxsize=2048)
+@lru_cache(maxsize=2048, typed=True)
 def _count_readable_from_keyword_cached(
     keyword: str,
     lang_code: int,
@@ -202,7 +223,7 @@ def _count_readable_from_keyword_cached(
     )
 
 
-@lru_cache(maxsize=2048)
+@lru_cache(maxsize=2048, typed=True)
 def _count_subtitle_from_keyword_cached(
     keyword: str,
     lang_code: int,
@@ -3575,6 +3596,7 @@ def _get_search_display_cache_fingerprint() -> tuple[tuple[int, ...], int, objec
     )
 
 
+@_prefer_punctuation(lambda result: result[1] > 0)
 def getTranslateObj(
     keyword: str,
     langCode: int,
@@ -3590,7 +3612,7 @@ def getTranslateObj(
     获取翻译对象
     """
     speaker_keyword = (speaker or "").strip()
-    keyword_trim = keyword.strip()
+    keyword_trim = fts_tokenizer.trim_search_keyword(keyword)
     created_version_filter = _normalize_version_filter(created_version)
     updated_version_filter = _normalize_version_filter(updated_version)
     source_type_filter = _normalize_source_type_filter(source_type)
@@ -3598,6 +3620,7 @@ def getTranslateObj(
     # 生成缓存键
     cache_key = (
         keyword_trim,
+        isinstance(keyword_trim, fts_tokenizer.LiteralSearchKeyword),
         langCode,
         speaker_keyword,
         page,
@@ -3636,6 +3659,7 @@ def getTranslateObj(
     return result
 
 
+@_prefer_punctuation(lambda result: any(result.values()))
 def searchNameEntries(
     keyword: str,
     langCode: int,
@@ -3647,7 +3671,7 @@ def searchNameEntries(
 ):
     quests = []
     readables = []
-    keyword_trim = (keyword or "").strip()
+    keyword_trim = fts_tokenizer.trim_search_keyword(keyword)
     speaker_keyword_trim = (speaker_keyword or "").strip()
     created_version_filter = _normalize_version_filter(created_version)
     updated_version_filter = _normalize_version_filter(updated_version)
@@ -4048,6 +4072,7 @@ def searchNameEntries(
     }
 
 
+@_prefer_punctuation(lambda result: bool(result["avatars"]))
 def searchAvatarEntries(keyword: str, langCode: int):
     avatars = []
     matches = databaseHelper.selectAvatarByNameKeyword(keyword, langCode)
@@ -4103,6 +4128,7 @@ def _build_dialogue_group_preview_lines(
     return preview_lines
 
 
+@_prefer_punctuation(lambda result: bool(result["npcs"]))
 def searchNpcDialogueEntries(
     keyword: str,
     langCode: int,
@@ -4407,12 +4433,14 @@ def getAvatarStories(avatarId: int, searchLang: int | None = None):
         "stories": stories
     }
 
+@_prefer_punctuation(lambda result: bool(result["stories"]), keyword_name="title_keyword")
 def searchAvatarStoriesByFilters(
     title_keyword: str | None = None,
     searchLang: int | None = None,
     created_version: str | None = None,
     updated_version: str | None = None,
     limit: int = 1600,
+    avatar_ids: list[int] | None = None,
 ):
     langs, sourceLangCode, keywordLangCode = _resolve_avatar_query_langs(searchLang)
 
@@ -4423,6 +4451,7 @@ def searchAvatarStoriesByFilters(
         created_version=created_version,
         updated_version=updated_version,
         version_lang_code=sourceLangCode,
+        avatar_ids=avatar_ids,
     )
 
     stories = []
@@ -4768,6 +4797,7 @@ def getSubtitleContext(fileName: str, _subtitleId: int | None = None, searchLang
     }
 
 
+@_prefer_punctuation(lambda result: result["total"] > 0)
 def searchCatalog(keyword: str, langCode: int, sourceTypeCode: int | None = None,
                   subCategory: int | None = None, page: int = 1, pageSize: int = 50,
                   createdVersion: str | None = None, updatedVersion: str | None = None):
@@ -5090,12 +5120,14 @@ def getAvatarVoices(avatarId: int, searchLang: int | None = None):
     }
 
 
+@_prefer_punctuation(lambda result: bool(result["voices"]), keyword_name="title_keyword")
 def searchAvatarVoicesByFilters(
     title_keyword: str | None = None,
     searchLang: int | None = None,
     created_version: str | None = None,
     updated_version: str | None = None,
     limit: int = 1200,
+    avatar_ids: list[int] | None = None,
 ):
     langs, sourceLangCode, keywordLangCode = _resolve_avatar_query_langs(searchLang)
 
@@ -5106,6 +5138,7 @@ def searchAvatarVoicesByFilters(
         created_version=created_version,
         updated_version=updated_version,
         version_lang_code=sourceLangCode,
+        avatar_ids=avatar_ids,
     )
 
     voices = []

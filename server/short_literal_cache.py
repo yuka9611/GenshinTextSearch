@@ -39,7 +39,7 @@ def build_short_fts_match_expr(keyword: str | None) -> str | None:
     if not raw or "\0" in raw:
         return None
 
-    terms = fts_tokenizer.split_search_terms(raw)
+    terms = fts_tokenizer.split_search_terms(keyword)
     if not terms:
         return None
 

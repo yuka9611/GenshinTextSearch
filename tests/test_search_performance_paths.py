@@ -289,6 +289,90 @@ def test_apply_connection_pragmas_does_not_run_pragma_optimize():
     connection.close()
 
 
+def test_keyword_query_prefers_punctuation_across_pages_and_filters(monkeypatch):
+    from server import create_app
+
+    connection = sqlite3.connect(":memory:")
+    try:
+        _create_full_schema(connection)
+        _seed_sample_data(connection)
+        connection.executemany(
+            "INSERT INTO textMap(hash, content, lang, created_version_id, updated_version_id) VALUES (?, ?, ?, ?, ?)",
+            [
+                (601, "《星海序章》", 1, 1, 1),
+                (602, "星海序章", 1, 2, 2),
+                (603, "深渊」中发现「星海", 1, 1, 1),
+                (604, "星海通往深渊", 1, 1, 1),
+                (605, '"Star Chronicle"', 4, 1, 1),
+                (606, "Star Chronicle", 4, 2, 2),
+            ],
+        )
+        connection.execute("INSERT INTO textMap_fts(textMap_fts) VALUES ('rebuild')")
+        _bind_helper_to_connection(monkeypatch, connection)
+        client = create_app().test_client()
+
+        def search(keyword, lang=1, **filters):
+            response = client.post("/api/keywordQuery", json={
+                "keyword": keyword, "langCode": lang, "pageSize": 1, **filters,
+            })
+            assert response.status_code == 200
+            page = response.get_json()["data"]
+            return page["total"], [row["hash"] for row in page["contents"]]
+
+        assert search("《星海序章》") == (1, [601])
+        assert search("《星海序章》", page=2) == (1, [])
+        assert search("《星海序章》", createdVersion="4.0") == (1, [602])
+        assert search("《星海序章》", createdVersion="4.0") == (1, [602])
+        assert search("《星海序章") == (1, [601])
+        assert search("“星海序章”") == (2, [602])
+        assert search("「星海　深渊」") == (1, [603])
+        assert search('"Star Chronicle"', lang=4) == (1, [605])
+        assert search('"Star Chronicle"', lang=4, createdVersion="4.0") == (1, [606])
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    ("route", "result_key"),
+    [("/api/avatarVoiceSearch", "voices"), ("/api/avatarStorySearch", "stories")],
+)
+def test_avatar_search_chooses_matching_mode_within_avatar_filter(monkeypatch, route, result_key):
+    from server import create_app
+
+    connection = sqlite3.connect(":memory:")
+    try:
+        _create_full_schema(connection)
+        _seed_sample_data(connection)
+        connection.executemany(
+            "INSERT INTO textMap(hash, content, lang) VALUES (?, ?, 1)",
+            [(601, "《星海序章》"), (602, "星海序章")],
+        )
+        connection.executemany(
+            "INSERT INTO fetters VALUES (?, ?, ?, ?, ?)",
+            [(1, 10000005, 601, 601, 1), (2, 10000006, 602, 602, 2)],
+        )
+        connection.executemany(
+            "INSERT INTO fetterStory VALUES (?, ?, ?, NULL, NULL, ?, NULL)",
+            [(1, 10000005, 601, 601), (2, 10000006, 602, 602)],
+        )
+        _bind_helper_to_connection(monkeypatch, connection)
+        client = create_app().test_client()
+
+        def avatars(**filters):
+            response = client.post(route, json={
+                "titleKeyword": "《星海序章》", "searchLang": 1, **filters,
+            })
+            assert response.status_code == 200
+            rows = response.get_json()["data"]["contents"][result_key]
+            return [row["avatarId"] for row in rows]
+
+        assert avatars() == [10000005]
+        assert avatars(avatarIds=[10000006]) == [10000006]
+        assert avatars(avatarIds=[]) == []
+    finally:
+        connection.close()
+
+
 def test_voiced_hash_cache_file_db_fallback_on_mutation_and_memory_db(tmp_path, monkeypatch):
     db_file = tmp_path / "voiced.db"
     setup_conn = sqlite3.connect(db_file)

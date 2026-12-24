@@ -643,8 +643,7 @@ def _resolve_fts_query_filters() -> tuple[set[str], int, int]:
 
 
 def _build_textmap_fts_match(keyword: str, lang_code: int) -> str | None:
-    raw_text = (keyword or "").strip()
-    text = fts_tokenizer.normalize_search_keyword(raw_text) or raw_text
+    text = fts_tokenizer.search_match_text(keyword)
     if not text:
         return None
     literal_text = text
@@ -655,10 +654,11 @@ def _build_textmap_fts_match(keyword: str, lang_code: int) -> str | None:
 
     # When using word tokenizers (e.g. unicode61), keep non-Chinese
     # languages on LIKE path to preserve substring-match behavior.
-    if tokenizer != "trigram" and lang_code not in CHINESE_LANG_CODES:
+    literal = isinstance(keyword, fts_tokenizer.LiteralSearchKeyword)
+    if tokenizer != "trigram" and (literal or lang_code not in CHINESE_LANG_CODES):
         return None
 
-    terms = fts_tokenizer.split_search_terms(raw_text)
+    terms = fts_tokenizer.split_search_terms(keyword)
     if not terms:
         return None
 
@@ -777,7 +777,9 @@ def _build_textmap_fts_match(keyword: str, lang_code: int) -> str | None:
             return multi_clauses[0]
         return " AND ".join([f"({clause})" for clause in multi_clauses])
 
-    if lang_code in CHINESE_LANG_CODES:
+    if literal:
+        text = literal_text = terms[0]
+    elif lang_code in CHINESE_LANG_CODES:
         text = "".join(text.split())
     else:
         text = re.sub(r"\s+", " ", text)
@@ -978,8 +980,7 @@ def _build_like_patterns(keyword: str, lang_code: int) -> tuple[str, str]:
     """
     构建LIKE查询模式：单关键词统一采用连续子串匹配，非连续模糊检索仅在空格分隔多词时启用。
     """
-    raw_keyword = str(keyword or "").strip()
-    keyword = fts_tokenizer.normalize_search_keyword(raw_keyword) or raw_keyword
+    keyword = fts_tokenizer.search_match_text(keyword)
     escaped = _escape_like(keyword)
     exact = f"%{escaped}%"
     return exact, exact
@@ -1007,7 +1008,7 @@ def _build_keyword_like_clause(
     - 单词保持连续子串匹配，并对非 ASCII 与单 ASCII 字母使用等价更快的 instr()
     """
     terms = fts_tokenizer.split_search_terms(keyword)
-    if len(terms) > 1:
+    if len(terms) > 1 or (terms and isinstance(keyword, fts_tokenizer.LiteralSearchKeyword)):
         clauses: list[str] = []
         params: list[str] = []
         for term in terms:
@@ -1017,8 +1018,7 @@ def _build_keyword_like_clause(
         return "(" + " AND ".join(clauses) + ")", params
     exact, fuzzy = _build_like_patterns(keyword, lang_code)
     if fuzzy == exact:
-        raw_keyword = str(keyword or "").strip()
-        normalized = fts_tokenizer.normalize_search_keyword(raw_keyword) or raw_keyword
+        normalized = fts_tokenizer.search_match_text(keyword)
         if len(terms) == 1 and normalized == terms[0]:
             sub_sql, sub_params = _build_literal_substring_clause(field_expr, terms[0])
             return f"({sub_sql})", sub_params
@@ -1030,8 +1030,7 @@ def _build_keyword_like_clause(
 
 
 def _normalize_match_keyword(keyword: str | None, lang_code: int) -> str:
-    raw_text = str(keyword or "").strip()
-    text = fts_tokenizer.normalize_search_keyword(raw_text) or raw_text
+    text = fts_tokenizer.search_match_text(keyword)
     if lang_code in CHINESE_LANG_CODES:
         text = "".join(text.split())
     return text.lower()
@@ -2308,10 +2307,11 @@ def _select_avatar_scoped_voice_items_by_filters(
     created_version: str | None = None,
     updated_version: str | None = None,
     version_lang_code: int | None = None,
+    avatar_ids: list[int] | None = None,
 ):
     _ensure_fetter_voice_data()
     with closing(conn.cursor()) as cursor:
-        keyword_text = (keyword or "").strip()
+        keyword_text = fts_tokenizer.trim_search_keyword(keyword)
         exact = None
         title_like_sql = content_like_sql = ""
         title_like_params: list[str] = []
@@ -2341,6 +2341,10 @@ def _select_avatar_scoped_voice_items_by_filters(
             "where 1=1 "
         )
         params: list[object] = [langCode, langCode]
+
+        if avatar_ids is not None:
+            sql += "and fetters.avatarId in (select value from json_each(?)) "
+            params.append(json.dumps(_normalize_batch_int_ids(avatar_ids)))
 
         if keyword_text:
             sql += f"and ({title_like_sql} or {content_like_sql}) "
@@ -6433,7 +6437,7 @@ def selectNpcDialogueSearchEntries(
     limit: int | None = 200,
 ):
     with closing(conn.cursor()) as cursor:
-        keyword_text = (keyword or "").strip()
+        keyword_text = fts_tokenizer.trim_search_keyword(keyword)
         source_lang_code = config.getSourceLanguage()
         sql = (
             "with base_npc as materialized ("
@@ -7036,9 +7040,10 @@ def selectAvatarStoryItemsByFilters(
     created_version: str | None = None,
     updated_version: str | None = None,
     version_lang_code: int | None = None,
+    avatar_ids: list[int] | None = None,
 ):
     with closing(conn.cursor()) as cursor:
-        keyword_text = (keyword or "").strip()
+        keyword_text = fts_tokenizer.trim_search_keyword(keyword)
         exact = None
         title_like_sql = locked_like_sql = context_like_sql = ""
         title_like_params: list[str] = []
@@ -7075,6 +7080,10 @@ def selectAvatarStoryItemsByFilters(
         params.append(langCode)
         params.append(langCode)
         params.append(langCode)
+
+        if avatar_ids is not None:
+            sql += "and entries.avatarId in (select value from json_each(?)) "
+            params.append(json.dumps(_normalize_batch_int_ids(avatar_ids)))
 
         if keyword_text:
             sql += f"and ({title_like_sql} or {locked_like_sql} or {context_like_sql}) "
@@ -8590,6 +8599,7 @@ def selectAvatarVoiceItemsByFilters(
     created_version: str | None = None,
     updated_version: str | None = None,
     version_lang_code: int | None = None,
+    avatar_ids: list[int] | None = None,
 ):
     return _selectAvatarVoiceItemsByFilters_impl(
         keyword,
@@ -8598,4 +8608,5 @@ def selectAvatarVoiceItemsByFilters(
         created_version=created_version,
         updated_version=updated_version,
         version_lang_code=version_lang_code,
+        avatar_ids=avatar_ids,
     )

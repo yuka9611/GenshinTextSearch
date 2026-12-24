@@ -137,12 +137,13 @@ const getAvatarVoices = withCache((avatarId, searchLang) => {
     });
 });
 
-const searchAvatarVoices = (titleKeyword, createdVersion, updatedVersion, searchLang) => {
+const searchAvatarVoices = (titleKeyword, createdVersion, updatedVersion, searchLang, avatarIds) => {
     return request.post("/api/avatarVoiceSearch", {
         titleKeyword: titleKeyword,
         createdVersion: createdVersion,
         updatedVersion: updatedVersion,
-        searchLang: searchLang
+        searchLang: searchLang,
+        avatarIds,
     });
 };
 
@@ -153,12 +154,13 @@ const getAvatarStories = withCache((avatarId, searchLang) => {
     });
 });
 
-const searchAvatarStories = (titleKeyword, createdVersion, updatedVersion, searchLang) => {
+const searchAvatarStories = (titleKeyword, createdVersion, updatedVersion, searchLang, avatarIds) => {
     return request.post("/api/avatarStorySearch", {
         titleKeyword: titleKeyword,
         createdVersion: createdVersion,
         updatedVersion: updatedVersion,
-        searchLang: searchLang
+        searchLang: searchLang,
+        avatarIds,
     });
 };
 

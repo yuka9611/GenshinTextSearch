@@ -7,6 +7,7 @@ const {
   normalizeSearchKeyword,
   splitSearchTerms,
   matchesSearchTerms,
+  filterSearchEntries,
   findHighlightRanges,
 } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
 
@@ -30,6 +31,18 @@ test('matchesSearchTerms requires every whitespace-separated term regardless of 
   assert.equal(matchesSearchTerms('こういう大型の遺跡', '大型\u3000遺跡'), true)
   assert.equal(matchesSearchTerms('向着星辰！', '深渊 星辰'), false)
   assert.equal(matchesSearchTerms('任意文本', '   '), true)
+})
+
+test('local search prefers literal punctuation and retries only for an empty filtered set', () => {
+  const quoted = ['深渊」中发现「星海']
+  const unquoted = ['星海通往深渊']
+  const entries = [unquoted, quoted]
+  const getFields = (entry) => entry
+  assert.deepEqual(filterSearchEntries(entries, '「星海　深渊」', getFields), [quoted])
+  assert.deepEqual(filterSearchEntries([unquoted], '「星海 深渊」', getFields), [unquoted])
+  assert.deepEqual(filterSearchEntries(entries, '星海，深渊', getFields), [])
+  assert.deepEqual(findHighlightRanges('读过《书名》吗', '《书名》'), [[2, 6]])
+  assert.deepEqual(findHighlightRanges('读过书名吗', '《书名》'), [[2, 4]])
 })
 
 test('findHighlightRanges highlights multiple unordered terms and merges overlaps', () => {

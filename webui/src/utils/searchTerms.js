@@ -80,11 +80,11 @@ export function normalizeSearchKeyword(keyword) {
   }
 }
 
-export function splitSearchTerms(keyword) {
+export function splitSearchTerms(keyword, { preservePunctuation = false } = {}) {
   const raw = String(keyword || '').trim()
   if (!raw) return []
 
-  const normalized = normalizeSearchKeyword(raw) || raw
+  const normalized = preservePunctuation ? raw : normalizeSearchKeyword(raw) || raw
   const seen = new Set()
   const terms = []
   for (const part of normalized.split(/\s+/)) {
@@ -97,10 +97,26 @@ export function splitSearchTerms(keyword) {
 }
 
 export function matchesSearchTerms(text, keyword) {
-  const terms = splitSearchTerms(keyword)
-  if (terms.length === 0) return true
+  return includesSearchTerms(text, splitSearchTerms(keyword))
+}
+
+function includesSearchTerms(text, terms) {
   const haystack = String(text || '').toLowerCase()
   return terms.every((term) => haystack.includes(term.toLowerCase()))
+}
+
+export function filterSearchEntries(entries, keyword, getFields) {
+  const raw = String(keyword || '').trim()
+  if (!raw) return entries
+
+  const filter = (terms) => entries.filter((entry) =>
+    getFields(entry).some((text) => includesSearchTerms(text, terms)),
+  )
+  if (raw !== normalizeSearchKeyword(raw)) {
+    const literalMatches = filter(splitSearchTerms(raw, { preservePunctuation: true }))
+    if (literalMatches.length) return literalMatches
+  }
+  return filter(splitSearchTerms(raw))
 }
 
 export function findHighlightRanges(line, keyword) {
@@ -110,8 +126,10 @@ export function findHighlightRanges(line, keyword) {
   const rawKeyword = String(keyword || '').trim()
   if (!rawKeyword) return []
 
-  const normalized = normalizeSearchKeyword(rawKeyword) || rawKeyword
-  const terms = splitSearchTerms(rawKeyword)
+  const literalTerms = splitSearchTerms(rawKeyword, { preservePunctuation: true })
+  const preservePunctuation = includesSearchTerms(rawLine, literalTerms)
+  const normalized = preservePunctuation ? rawKeyword : normalizeSearchKeyword(rawKeyword) || rawKeyword
+  const terms = preservePunctuation ? literalTerms : splitSearchTerms(rawKeyword)
   if (terms.length === 0) return []
 
   const needles = []

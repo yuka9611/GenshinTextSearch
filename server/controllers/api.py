@@ -4,6 +4,7 @@ import importlib
 import time
 from flask import Blueprint, current_app, g, request, jsonify
 
+from fts_tokenizer import LiteralSearchKeyword, search_with_punctuation
 from cloud_runtime import (
     cloud_feature_forbidden,
     is_cloud_mode,
@@ -204,7 +205,15 @@ def search_text():
     # 计算偏移量
     offset = (page - 1) * size
     # 执行搜索
-    rows = selectTextMapFromKeywordPaged(normalized_keyword, lang_id, size, offset)
+    def search(term):
+        if isinstance(term, LiteralSearchKeyword):
+            return _get_database_helper().selectTextMapFromKeywordPagedWithCount(
+                term, lang_id, size, offset
+            )
+        rows = selectTextMapFromKeywordPaged(term, lang_id, size, offset)
+        return rows, len(rows)
+
+    rows, _total = search_with_punctuation(normalized_keyword, search, lambda result: result[1] > 0)
 
     # 将元组列表转换为字典列表
     results = []
@@ -256,7 +265,14 @@ def search_voice():
     lang_id = get_lang_id(lang)
 
     # 执行搜索
-    results = selectVoiceFromKeywordPaged(normalized_keyword, page, size, lang_id)
+    def search(term):
+        rows = selectVoiceFromKeywordPaged(term, page, size, lang_id)
+        if isinstance(term, LiteralSearchKeyword) and not rows and page > 1:
+            # An empty page can follow earlier literal results.
+            return rows, bool(selectVoiceFromKeywordPaged(term, 1, 1, lang_id))
+        return rows, bool(rows)
+
+    results, _has_matches = search_with_punctuation(normalized_keyword, search, lambda result: result[1])
 
     # 构建响应
     response = {
@@ -1022,6 +1038,10 @@ def avatarVoice():
 def avatarVoiceSearch():
     import time
 
+    avatar_ids = request.json.get("avatarIds")
+    if avatar_ids is not None and not isinstance(avatar_ids, list):
+        return jsonify({"data": None, "code": 400, "msg": "avatarIds must be an array"}), 400
+
     titleKeyword = request.json.get("titleKeyword", "")
     createdVersion = request.json.get("createdVersion")
     updatedVersion = request.json.get("updatedVersion")
@@ -1050,6 +1070,7 @@ def avatarVoiceSearch():
         searchLang=searchLang,
         created_version=createdVersion,
         updated_version=updatedVersion,
+        avatar_ids=avatar_ids,
     )
     end = time.time()
 
@@ -1093,6 +1114,10 @@ def avatarStory():
 def avatarStorySearch():
     import time
 
+    avatar_ids = request.json.get("avatarIds")
+    if avatar_ids is not None and not isinstance(avatar_ids, list):
+        return jsonify({"data": None, "code": 400, "msg": "avatarIds must be an array"}), 400
+
     titleKeyword = request.json.get("titleKeyword", "")
     createdVersion = request.json.get("createdVersion")
     updatedVersion = request.json.get("updatedVersion")
@@ -1121,6 +1146,7 @@ def avatarStorySearch():
         searchLang=searchLang,
         created_version=createdVersion,
         updated_version=updatedVersion,
+        avatar_ids=avatar_ids,
     )
     end = time.time()
 

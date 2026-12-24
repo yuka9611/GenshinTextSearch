@@ -12,7 +12,7 @@ import ActiveFilterTags from '@/components/ActiveFilterTags.vue'
 import formatText from '@/utils/formatText'
 import useDisplayPreferenceRefresh from '@/composables/useDisplayPreferenceRefresh'
 import useSearchHistoryReplay from '@/composables/useSearchHistoryReplay'
-import { matchesSearchTerms } from '@/utils/searchTerms'
+import { filterSearchEntries } from '@/utils/searchTerms'
 
 const uiText = {
   pageTitle: '角色故事搜索',
@@ -59,7 +59,6 @@ const {
   searchSummary,
   createdVersionFilter,
   updatedVersionFilter,
-  normalizeText,
   normalizeVersion,
   getNormalizedEntryVersion,
   isSameCreatedUpdatedVersion,
@@ -69,6 +68,7 @@ const {
 const storySummary = ref('')
 const loadingStories = ref(false)
 const textFilter = ref('')
+const globalSearchKeyword = ref('')
 const {
   avatarResults,
   scopedEntries: storyEntries,
@@ -93,11 +93,10 @@ const searchReady = (async () => {
 })()
 
 const filteredStories = computed(() => {
-  const text = normalizeText(textFilter.value)
   const createdFilter = normalizeVersion(createdVersionFilter.value)
   const updatedFilter = normalizeVersion(updatedVersionFilter.value)
 
-  return storyEntries.value.filter((entry) => {
+  const candidates = storyEntries.value.filter((entry) => {
     const translates = entry.translates || {}
     if (Object.keys(translates).length === 0) return false
 
@@ -109,17 +108,15 @@ const filteredStories = computed(() => {
       if (isSameCreatedUpdatedVersion(entry)) return false
     }
 
-    if (!text) return true
-
-    const title = normalizeText(entry.storyTitle || entry.origin || '')
-    if (matchesSearchTerms(title, textFilter.value)) return true
-
-    for (const key of Object.keys(translates)) {
-      const content = normalizeText(translates[key] || '')
-      if (matchesSearchTerms(content, textFilter.value)) return true
-    }
-    return false
+    return true
   })
+  if (useGlobalStoryEntries.value && textFilter.value.trim() === globalSearchKeyword.value) {
+    return candidates
+  }
+  return filterSearchEntries(candidates, textFilter.value, (entry) => [
+    entry.storyTitle || entry.origin,
+    ...Object.values(entry.translates || {}),
+  ])
 })
 
 const highlightKeyword = computed(() => textFilter.value.trim())
@@ -182,9 +179,11 @@ const onSearchClicked = async () => {
       createdVersionFilter.value,
       updatedVersionFilter.value,
       selectedInputLanguage.value,
+      matchedAvatarIds === null ? undefined : [...matchedAvatarIds],
     )).json
     const contents = ans.contents || {}
     const scopedStories = filterEntriesByMatchedAvatarIds(contents.stories || [], matchedAvatarIds)
+    globalSearchKeyword.value = titleKeyword
     showGlobalEntries(scopedStories)
 
     searchSummary.value = formatText(uiText.filteredAvatarSummary, {

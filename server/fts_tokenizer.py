@@ -77,14 +77,35 @@ def normalize_search_keyword(keyword: str | None) -> str:
             return text
 
 
+class LiteralSearchKeyword(str):
+    """A trimmed keyword whose boundary punctuation is part of the query."""
+
+
+def trim_search_keyword(keyword: str | None) -> str:
+    if isinstance(keyword, LiteralSearchKeyword):
+        return keyword
+    return str(keyword or "").strip()
+
+
+def search_match_text(keyword: str | None) -> str:
+    text = trim_search_keyword(keyword)
+    if isinstance(text, LiteralSearchKeyword):
+        return text
+    return normalize_search_keyword(text) or text
+
+
+def search_with_punctuation(keyword, search, has_matches=bool):
+    raw = trim_search_keyword(keyword)
+    if raw != normalize_search_keyword(raw):
+        result = search(LiteralSearchKeyword(raw))
+        if has_matches(result):
+            return result
+    return search(keyword)
+
+
 def split_search_terms(keyword: str | None) -> list[str]:
-    """Split a search keyword on Unicode whitespace after outer-quote normalization."""
-    raw_text = str(keyword or "").strip()
-    if not raw_text:
-        return []
-    text = normalize_search_keyword(raw_text) or raw_text
-    parts = [part for part in text.split() if part]
-    return _unique_tokens(parts)
+    """Split a search keyword on Unicode whitespace using its matching mode."""
+    return _unique_tokens(search_match_text(keyword).split())
 
 
 def _unique_tokens(tokens: list[str]) -> list[str]:
