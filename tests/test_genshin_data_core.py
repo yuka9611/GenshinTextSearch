@@ -12,7 +12,9 @@ from genshin_data_core.access import FilesystemGameDataAccess
 from genshin_data_core.compat import BWIKI_COMPAT, GTS_COMPAT
 from genshin_data_core.hall import (
     get_hall_desc_text_hash,
+    get_hall_facility_bundled_style_id,
     get_hall_facility_style_id,
+    get_hall_facility_theme_id,
     get_hall_name_text_hash,
     get_hall_style_id,
     is_public_hall,
@@ -125,6 +127,22 @@ def test_hall_schema_aliases_support_7_1_keys():
     assert is_public_hall(row)
     assert get_hall_facility_style_id({"GCABMKJNPCK": 18}) == 18
     assert get_hall_facility_style_id({"GCABMKJNPCK": 0}) is None
+
+
+def test_hall_facility_theme_and_bundled_style_are_separate_fields():
+    for theme_key, bundled_key in (
+        ("DMEFAPONCIL", "KBPCKALBLNJ"),
+        ("AKGIGJGJJAK", "GIHBGKOICBD"),
+        ("IAPODIMHILF", "GCABMKJNPCK"),
+        ("ELPPMBJMBIO", "EDMJEKMELJB"),
+        ("KJJPGPAKCIF", "FEIJJDIAHFJ"),
+    ):
+        bundled = {theme_key: 18, bundled_key: 18}
+        assert get_hall_facility_theme_id(bundled) == 18
+        assert get_hall_facility_bundled_style_id(bundled) == 18
+        for separate in ({theme_key: 18}, {theme_key: 18, bundled_key: 0}):
+            assert get_hall_facility_theme_id(separate) == 18
+            assert get_hall_facility_bundled_style_id(separate) is None
 
 
 def test_7_1_quest_and_talk_shapes_keep_title_steps_and_dialogue():
