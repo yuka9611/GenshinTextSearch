@@ -127,6 +127,17 @@ def test_mismatched_index_does_not_block_current_search(history_api):
     assert client.post("/api/keywordQuery", json={"keyword": "", "langCode": 1, "entryStatus": "removed"}).status_code == 503
 
 
+def test_meta_lists_removal_versions_newest_first_and_prefers_the_stored_list(history_api):
+    client, add, runtime = history_api
+    add("textmap", "old", [1], {"hash": 1}, removed_version="7.1", order=2)
+    add("textmap", "new", [2], {"hash": 2}, removed_version="7.2", order=3)
+    add("textmap", "current", [3], {"hash": 3}, removed_version=None)
+    assert client.get("/api/entryHistoryMeta").json["data"]["removedVersions"] == ["7.2", "7.1"]
+    with sqlite3.connect(runtime.with_name("entry_history.db")) as connection:
+        connection.execute("INSERT INTO entry_history_meta VALUES ('removed_versions', '[\"7.2\"]')")
+    assert client.get("/api/entryHistoryMeta").json["data"]["removedVersions"] == ["7.2"]
+
+
 def test_removed_keywords_combine_alternate_source_speaker_voice_and_version(history_api):
     client, add, _ = history_api
     state = {"hash": 1, "content": "旧对白", "sourceType": "dialogue", "sourceTypes": ["dialogue", "quest"],

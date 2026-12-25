@@ -12,7 +12,7 @@ import zlib
 import config
 from dbBuild.entity_constants import SOURCE_TYPE_GCG
 from dbBuild.lang_constants import LANG_CODE_MAP
-from entry_history_state import decode_state
+from entry_history_state import decode_state, removed_versions
 from fts_tokenizer import search_with_punctuation, split_search_terms
 
 
@@ -211,12 +211,10 @@ class HistoryIndex:
 
     def info(self):
         versions = json.loads(self.meta["covered_versions"])
-        removed = self.connection.execute(
-            "SELECT removed_version, MAX(version_order) FROM entry_history_latest "
-            "WHERE removed_version IS NOT NULL GROUP BY removed_version ORDER BY MAX(version_order) DESC"
-        )
+        # Indexes built before this key existed still need the slow scan.
+        stored = self.meta.get("removed_versions")
         return {
-            "available": True, "removedVersions": [row[0] for row in removed],
+            "available": True, "removedVersions": json.loads(stored) if stored else removed_versions(self.connection),
             "firstVersion": versions[0], "lastVersion": versions[-1],
             "languages": json.loads(self.meta.get("languages", "[]")),
             "coverageGaps": json.loads(self.meta.get("coverage_gaps", "[]")),

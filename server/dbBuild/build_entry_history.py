@@ -43,7 +43,7 @@ if str(SERVER_DIR) not in sys.path:
 from lang_constants import LANG_CODE_MAP
 from localization_utils import get_localization_id
 from textmap_name_utils import _parse_textmap_file_details
-from entry_history_state import decode_state, encode_state
+from entry_history_state import decode_state, encode_state, removed_versions
 
 
 SCHEMA_VERSION = "1"
@@ -1621,6 +1621,7 @@ class EntryHistoryBuilder:
             ]),
             "languages": _compact(self.languages),
             "coverage_gaps": _compact(sorted(set(self.coverage_gaps))),
+            "removed_versions": _compact(removed_versions(self.db)),
         }
         undo_version = self.db.execute("SELECT value FROM entry_history_meta WHERE key='undo_version'").fetchone()
         if undo_version:

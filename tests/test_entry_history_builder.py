@@ -106,6 +106,7 @@ def test_builder_projects_only_diff_candidates_and_reuses_main_versions(tmp_path
                           "WHERE kind='textmap' AND entry_key='[101]'").fetchone() == ("1.1", "1.2", None)
         assert db.execute("SELECT created_version,updated_version,removed_version FROM entry_history_latest "
                           "WHERE kind='textmap' AND entry_key='[103]'").fetchone() == (None, None, "2.0")
+        assert db.execute("SELECT value FROM entry_history_meta WHERE key='removed_versions'").fetchone() == ('["2.0"]',)
 
 
 def test_main_versions_use_entry_scope_and_ignore_later_versions_on_archive(tmp_path):
