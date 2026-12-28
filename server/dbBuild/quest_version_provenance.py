@@ -242,6 +242,33 @@ def _prepare_target_table(cursor, quest_ids: Iterable[int] | None) -> str:
     return "_quest_text_target"
 
 
+def raise_locked_quest_updated_versions(cursor) -> int:
+    """Lift updated versions that precede the locked first version of their quest.
+
+    Unlocked quests are repaired the other way round, by moving the first version.
+    """
+    if not (_table_exists(cursor, "quest_version") and _table_exists(cursor, "version_dim")):
+        return 0
+    cursor.execute(
+        f"""
+        UPDATE quest_version
+        SET updated_version_id=(
+            SELECT q.created_version_id FROM quest q WHERE q.questId=quest_version.questId
+        )
+        WHERE EXISTS (
+            SELECT 1
+            FROM {QUEST_CREATED_VERSION_OVERRIDE_TABLE} o
+            JOIN quest q ON q.questId=o.questId
+            JOIN version_dim created ON created.id=q.created_version_id
+            JOIN version_dim updated ON updated.id=quest_version.updated_version_id
+            WHERE o.questId=quest_version.questId
+              AND updated.version_sort_key<created.version_sort_key
+        )
+        """
+    )
+    return int(cursor.rowcount or 0)
+
+
 def refresh_quest_text_versions(
     cursor,
     *,
@@ -258,6 +285,7 @@ def refresh_quest_text_versions(
         for table in (QUEST_TEXT_VERSION_TABLE, "quest_version"):
             if _table_exists(cursor, table):
                 cursor.execute(f"DELETE FROM {table} WHERE questId NOT IN (SELECT questId FROM quest)")
+    raise_locked_quest_updated_versions(cursor)
     target_table = _prepare_target_table(cursor, quest_ids)
     fragments = _association_sql(cursor, target_table)
     target_filter = "a.questId IN (SELECT questId FROM _quest_text_target)"

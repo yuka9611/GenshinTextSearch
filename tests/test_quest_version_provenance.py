@@ -12,6 +12,7 @@ for path in (SERVER_DIR, DBBUILD_DIR):
 
 import quest_hash_map_utils
 import version_control
+from apply_quest_created_versions import apply_quest_created_versions, load_versions
 from quest_version_provenance import (
     QUEST_CREATED_VERSION_OVERRIDE_TABLE,
     QUEST_TEXT_VERSION_TABLE,
@@ -421,3 +422,87 @@ def test_read_only_task_text_audit_reports_final_versions_without_persistent_wri
         ).fetchone() is None
     finally:
         connection.close()
+
+
+def test_listed_created_versions_replace_older_locks_and_survive_backfill(monkeypatch):
+    connection = _db()
+    try:
+        monkeypatch.setattr(version_control, "conn", connection)
+        connection.executemany(
+            "INSERT INTO textMap(lang, hash, content, created_version_id, updated_version_id) VALUES (?,?,?,?,?)",
+            [(1, 2101, "Unlocked", 2, 2), (1, 2102, "Locked", 2, 2)],
+        )
+        _add_quest(connection, 21, 2101, 2, 2)
+        _add_quest(connection, 22, 2102, 3, 3)
+        cursor = connection.cursor()
+        mark_manual_created_version_audit_prepared(cursor)
+        persist_manual_created_version_overrides(
+            cursor,
+            {
+                22: {
+                    "status": "manual_difference",
+                    "current_created_version_id": 3,
+                    "candidate_created_version_id": 2,
+                }
+            },
+        )
+        refresh_quest_text_versions(cursor)
+
+        def apply():
+            return apply_quest_created_versions(
+                cursor,
+                {21: "1.0", 22: "1.0", 99: "1.0"},
+                source="wiki",
+                resolve_version_id={"1.0": 1}.__getitem__,
+            )
+
+        assert apply() == {"changed": 2, "unchanged": 0, "missing": 1}
+        assert apply() == {"changed": 0, "unchanged": 2, "missing": 1}
+        version_control.backfill_quest_created_version_from_textmap(
+            cursor, quest_ids=[21, 22], overwrite_existing=True, authoritative=True
+        )
+
+        assert cursor.execute(
+            "SELECT questId, created_version_id FROM quest ORDER BY questId"
+        ).fetchall() == [(21, 1), (22, 1)]
+        assert cursor.execute(
+            "SELECT questId, locked_created_version_id, current_created_version_id, "
+            f"candidate_created_version_id FROM {QUEST_CREATED_VERSION_OVERRIDE_TABLE} ORDER BY questId"
+        ).fetchall() == [(21, 1, 1, 2), (22, 1, 1, 2)]
+        assert set(cursor.execute(
+            f"SELECT created_version_id FROM {QUEST_TEXT_VERSION_TABLE}"
+        ).fetchall()) == {(1,)}
+    finally:
+        connection.close()
+
+
+def test_updated_version_never_precedes_a_locked_first_version():
+    connection = _db()
+    try:
+        _add_quest(connection, 31, 0, 1, 1)
+        _add_quest(connection, 32, 0, 2, 2)
+        cursor = connection.cursor()
+        cursor.executemany(
+            "INSERT INTO quest_version(questId, lang, updated_version_id) VALUES (?,?,?)",
+            [(31, 1, 1), (31, 4, 3), (32, 1, 1)],
+        )
+        apply_quest_created_versions(
+            cursor, {31: "2.0"}, source="wiki", resolve_version_id={"2.0": 2}.__getitem__
+        )
+        rows = "SELECT questId, lang, updated_version_id FROM quest_version ORDER BY questId, lang"
+        expected = [(31, 1, 2), (31, 4, 3), (32, 1, 1)]
+        assert cursor.execute(rows).fetchall() == expected
+
+        cursor.execute("UPDATE quest_version SET updated_version_id=1 WHERE questId=31 AND lang=1")
+        refresh_quest_text_versions(cursor)
+        assert cursor.execute(rows).fetchall() == expected
+    finally:
+        connection.close()
+
+
+def test_listed_created_versions_file_is_well_formed():
+    versions, source = load_versions()
+    assert source.startswith("https://")
+    assert versions[1014] == versions[1015] == "1.0"
+    assert versions[1024] == "1.1"
+    assert all(version.replace(".", "", 1).isdigit() for version in versions.values())
