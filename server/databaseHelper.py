@@ -268,8 +268,8 @@ def getCharacterNameRaw(avatarId: int, langCode: int = 1):
     if cache_key in _RAW_CHARACTER_NAME_CACHE:
         return _RAW_CHARACTER_NAME_CACHE[cache_key]
     with closing(conn.cursor()) as cursor:
-        sql = "select content from avatar, textMap where avatarId=? and avatar.nameTextMapHash=textMap.hash and lang=?"
-        cursor.execute(sql, (avatarId, langCode))
+        sql = f"select content from avatar, {_TEXT_SOURCE} as textMap where avatarId=? and avatar.nameTextMapHash=textMap.hash and lang=?"
+        _execute_text_query(cursor, [langCode], sql, (avatarId, langCode))
         rows = cursor.fetchall()
         result = rows[0][0] if rows else None
         _RAW_CHARACTER_NAME_CACHE[cache_key] = result
@@ -939,6 +939,161 @@ def _execute_with_fallback(
                 pass
         fallback_params = params_fallback if params_fallback is not None else []
         cursor.execute(sql_fallback, fallback_params)
+
+
+_FTS_ROW_SOURCE_RE = re.compile(r"\bfrom textMap tm\b", re.IGNORECASE)
+# Marks joins that only read quest, chapter or readable labels. The marker is a
+# plain SQL comment, so an unrewritten statement still reads textMap.
+_LABEL_SOURCE = "/*label*/textMap"
+# Marks textMap reads by (lang, hash) that never return id or a missing text as NULL.
+_TEXT_SOURCE = "/*text*/textMap"
+# Marks dialogue reads that only use the columns kept in the sidecar's dialogue_row.
+_DIALOGUE_SOURCE = "/*line*/dialogue"
+# Marks checks for a dialogue text's versions in any language.
+_DIALOGUE_VERSION_SOURCE = "/*version*/textMap"
+
+
+def _use_sidecar_sources(cursor: sqlite3.Cursor, lang_codes: list[int], sql: str) -> str:
+    """Point the marked reads in sql at the sidecar tables that can answer them."""
+    if not config.getEnableTextMapFts():
+        return sql
+    raw_conn = _unwrap_sqlite_connection(cursor.connection)
+    if _TEXT_SOURCE in sql:
+        text_table = compact_text_cache.resolve_text_by_hash_table(raw_conn, lang_codes)
+        if text_table is not None:
+            sql = sql.replace(_TEXT_SOURCE, text_table)
+    if _DIALOGUE_SOURCE in sql:
+        dialogue_table = compact_text_cache.resolve_dialogue_row_table(raw_conn)
+        if dialogue_table is not None:
+            sql = sql.replace(_DIALOGUE_SOURCE, dialogue_table)
+    if _DIALOGUE_VERSION_SOURCE in sql:
+        version_table = compact_text_cache.resolve_dialogue_text_version_table(raw_conn)
+        if version_table is not None:
+            sql = sql.replace(_DIALOGUE_VERSION_SOURCE, version_table)
+    return sql
+
+
+def _execute_fts_with_fallback(
+    cursor: sqlite3.Cursor,
+    lang_code: int,
+    sql_fts: str,
+    params_fts: list,
+    sql_like: str,
+    params_like: list,
+) -> None:
+    """Run an FTS query, reading matched rows from the compact sidecar if possible.
+
+    textMap interleaves every language, so checking N matches costs about N
+    random page reads. The sidecar clusters rows by (lang, id) and needs far fewer.
+    """
+    raw_conn = _unwrap_sqlite_connection(cursor.connection)
+    compact_table = compact_text_cache.resolve_compact_text_table(raw_conn, lang_code)
+    if compact_table is not None:
+        sql_compact, replaced = _FTS_ROW_SOURCE_RE.subn(
+            f"from {compact_table} tm", sql_fts, count=1
+        )
+        if replaced:
+            sql_compact = _use_sidecar_sources(cursor, [lang_code], sql_compact)
+            try:
+                cursor.execute(sql_compact, params_fts)
+                return
+            except sqlite3.Error as exc:
+                if "interrupted" in str(exc).lower():
+                    raise
+                compact_text_cache.detach_compact_text(raw_conn)
+    _execute_with_fallback(cursor, sql_fts, params_fts, sql_like, params_like)
+
+
+def _execute_label_query(
+    cursor: sqlite3.Cursor,
+    lang_code: int,
+    sql: str,
+    params: list,
+) -> None:
+    """Run a query whose _LABEL_SOURCE joins may use the small sidecar label table."""
+    label_table = (
+        compact_text_cache.resolve_label_text_table(
+            _unwrap_sqlite_connection(cursor.connection), lang_code
+        )
+        if config.getEnableTextMapFts()
+        else None
+    )
+    if label_table is None:
+        cursor.execute(sql, params)
+        return
+    _execute_with_fallback(
+        cursor, sql.replace(_LABEL_SOURCE, label_table), params, sql, params
+    )
+
+
+def _execute_text_query(
+    cursor: sqlite3.Cursor,
+    lang_codes: list[int],
+    sql: str,
+    params: list | tuple,
+) -> None:
+    """Run a query whose marked reads may use the sidecar."""
+    sql_sidecar = _use_sidecar_sources(cursor, lang_codes, sql)
+    if sql_sidecar == sql:
+        cursor.execute(sql, params)
+    else:
+        _execute_with_fallback(cursor, sql_sidecar, params, sql, params)
+
+
+def _query_dialogue_lines(columns: str, text_hashes: list[int]) -> list[tuple] | None:
+    """Read dialogue_line rows; None means the caller must query the main database."""
+    if not config.getEnableTextMapFts():
+        return None
+    raw_conn = _unwrap_sqlite_connection(conn)
+    table = compact_text_cache.resolve_dialogue_line_table(raw_conn)
+    if table is None:
+        return None
+    placeholders = ",".join("?" for _ in text_hashes)
+    try:
+        with closing(conn.cursor()) as cursor:
+            return cursor.execute(
+                f"select {columns} from {table} where hash in ({placeholders})", text_hashes
+            ).fetchall()
+    except sqlite3.Error as exc:
+        if "interrupted" in str(exc).lower():
+            raise
+        compact_text_cache.detach_compact_text(raw_conn)
+        return None
+
+
+def _split_known_source_hashes(text_hashes: list[int]) -> tuple[set[int], list[int]]:
+    """Return (known hashes, hashes the sidecar cannot answer)."""
+    if not config.getEnableTextMapFts():
+        return set(), text_hashes
+    raw_conn = _unwrap_sqlite_connection(conn)
+    known: set[int] = set()
+    remaining = list(text_hashes)
+    try:
+        for lang_code in compact_text_cache.resolve_known_source_langs(raw_conn):
+            if not remaining:
+                break
+            table = compact_text_cache.resolve_compact_text_table(raw_conn, lang_code)
+            if table is None:
+                break
+            placeholders = ",".join("?" for _ in remaining)
+            with closing(conn.cursor()) as cursor:
+                flags = dict(
+                    cursor.execute(
+                        f"select hash, flags from {table} where lang=? and hash in ({placeholders})",
+                        [lang_code, *remaining],
+                    ).fetchall()
+                )
+            known.update(
+                value for value, flag in flags.items()
+                if flag & compact_text_cache.FLAG_HAS_KNOWN_SOURCE
+            )
+            remaining = [value for value in remaining if value not in flags]
+    except sqlite3.Error as exc:
+        if "interrupted" in str(exc).lower():
+            raise
+        compact_text_cache.detach_compact_text(raw_conn)
+        return set(), text_hashes
+    return known, remaining
 
 
 def _resolve_textmap_fts_source(
@@ -2193,6 +2348,77 @@ def warmup_runtime_caches() -> None:
         return
 
 
+# Small main-database b-trees that search results are looked up in one by one:
+# (table, None for its rows or the name of the index those lookups use).
+_SEARCH_LOOKUP_TREES = (
+    ("npc", None),
+    ("npc", "sqlite_autoindex_npc_1"),
+    ("quest", None),
+    ("quest", "quest_questId_uindex"),
+    ("questTalk", None),
+    ("questTalk", "questTalk_talkId_index"),
+    ("chapter", None),
+    ("avatar", None),
+    ("fetters", None),
+    ("fetters", "fetters_voiceFileTextTextMapHash_index"),
+    ("fetterStory", None),
+    ("readable", "readable_titleTextMapHash_index"),
+    ("subtitle", "subtitle_fileName_lang_startTime_index"),
+    ("subtitle", "subtitle_subtitleId_index"),
+    ("text_source_entity", None),
+    ("text_source_entity", "sqlite_autoindex_text_source_entity_1"),
+    ("text_source_entity", "text_source_entity_title_hash_index"),
+    ("text_source_entity", "text_source_entity_entity_version_index"),
+    ("quest_hash_map", "quest_hash_map_hash_index"),
+)
+
+
+def refresh_search_page_cache() -> None:
+    """Read the pages every search needs, so idle periods do not leave them on disk.
+
+    Covers both sidecars, the readable and subtitle text that keyword searches scan
+    in full, and the small tables that describe where a result comes from. Pages
+    that are still cached cost only a memory copy.
+    """
+    source_path = config.get_db_path()
+    buffer = bytearray(1024 * 1024)
+    for path in (
+        short_literal_cache.resolve_short_fts_path(source_path),
+        compact_text_cache.resolve_compact_text_path(source_path),
+    ):
+        try:
+            with open(path, "rb", buffering=0) as stream:
+                while stream.readinto(buffer):
+                    pass
+        except OSError:
+            continue
+
+    lang_map = getLangCodeMap()
+    with closing(conn.cursor()) as cursor:
+        for lang_code in sorted(_get_textmap_fts_langs() & set(lang_map)):
+            readable_langs = _expand_readable_langs([lang_map[lang_code]])
+            if readable_langs:
+                placeholders = ",".join("?" for _ in readable_langs)
+                cursor.execute(
+                    f"select max(length(content)) from readable where lang in ({placeholders})",
+                    readable_langs,
+                ).fetchone()
+            cursor.execute(
+                "select max(length(content)) from subtitle where lang = ?", (lang_code,)
+            ).fetchone()
+        for table_name, index_name in _SEARCH_LOOKUP_TREES:
+            source = f"indexed by {index_name}" if index_name else "not indexed"
+            try:
+                # A filter that needs a value keeps SQLite from counting a smaller index.
+                cursor.execute(
+                    f"select count(*) from {table_name} {source} where rowid + 0 > 0"
+                ).fetchone()
+            except sqlite3.OperationalError:
+                continue
+        # Drop this connection's private copies so the next refresh reaches the OS cache.
+        cursor.execute("PRAGMA shrink_memory")
+
+
 def _text_hash_has_voice_expr(text_hash_field: str) -> str:
     return (
         "exists ("
@@ -2255,13 +2481,18 @@ def _has_avatar_scoped_fetter_voice(textHash: int) -> bool:
 def _select_avatar_scoped_voice_path_from_text_hash(textHash: int):
     _ensure_fetter_voice_data()
     with closing(conn.cursor()) as cursor:
-        sql_dialogue = (
-            "select voicePath from dialogue "
-            "join voice on voice.dialogueId = dialogue.dialogueId "
-            "where textHash=? limit 1"
-        )
-        cursor.execute(sql_dialogue, (textHash,))
-        match = cursor.fetchone()
+        lines = _query_dialogue_lines("voicePath", [textHash])
+        if lines is not None:
+            # The table holds every text hash that has a dialogue row.
+            match = lines[0] if lines and lines[0][0] else None
+        else:
+            sql_dialogue = (
+                "select voicePath from dialogue "
+                "join voice on voice.dialogueId = dialogue.dialogueId "
+                "where textHash=? limit 1"
+            )
+            cursor.execute(sql_dialogue, (textHash,))
+            match = cursor.fetchone()
         if match:
             return match[0]
 
@@ -2680,6 +2911,7 @@ def _append_textmap_exists_version_filter(
     created_version: str | None,
     updated_version: str | None,
     lang_code: int | None = None,
+    text_source: str = "textMap",
 ) -> str:
     created = _normalize_version_filter(created_version)
     updated = _normalize_version_filter(updated_version)
@@ -2690,7 +2922,7 @@ def _append_textmap_exists_version_filter(
     if not created and not updated:
         return sql
     has_id_mode = _has_version_id_columns("textMap") and _has_version_dim()
-    sql += f"and exists (select 1 from textMap tmv where tmv.hash = {text_hash_expr} "
+    sql += f"and exists (select 1 from {text_source} tmv where tmv.hash = {text_hash_expr} "
     if lang_code is not None:
         sql += "and tmv.lang = ? "
         params.append(lang_code)
@@ -2761,7 +2993,7 @@ def selectTextMapFromKeyword(keyWord: str, langCode: int, limit: int | None = No
             if limit is not None:
                 sql_fts += " limit ?"
                 params_fts.append(limit)
-            _execute_with_fallback(cursor, sql_fts, params_fts, sql_like, params_like)
+            _execute_fts_with_fallback(cursor, langCode, sql_fts, params_fts, sql_like, params_like)
         else:
             compact_table = (
                 compact_text_cache.resolve_compact_text_table(cursor.connection, langCode)
@@ -3112,7 +3344,7 @@ def selectTextMapFromKeywordPaged(
                 use_cached_voice=use_cached_voice,
                 fts_subquery=fts_subquery,
             )
-            _execute_with_fallback(cursor, sql_fts, params_fts, sql_like, params_like)
+            _execute_fts_with_fallback(cursor, langCode, sql_fts, params_fts, sql_like, params_like)
         else:
             cursor.execute(sql_like, params_like)
         return cursor.fetchall()
@@ -3196,7 +3428,7 @@ def selectTextMapFromKeywordPagedWithCount(
                 use_cached_voice=use_cached_voice,
                 fts_subquery=fts_subquery,
             )
-            _execute_with_fallback(cursor, sql_fts, params_fts, sql_like, params_like)
+            _execute_fts_with_fallback(cursor, langCode, sql_fts, params_fts, sql_like, params_like)
         else:
             cursor.execute(sql_like, params_like)
         raw_rows = cursor.fetchall()
@@ -3295,7 +3527,7 @@ def selectUnknownTextMapFromKeywordPagedWithCount(
                 use_cached_voice=use_cached_voice,
                 fts_subquery=fts_subquery,
             )
-            _execute_with_fallback(cursor, sql_fts, params_fts, sql_like, params_like)
+            _execute_fts_with_fallback(cursor, langCode, sql_fts, params_fts, sql_like, params_like)
         else:
             cursor.execute(sql_like, params_like)
         raw_rows = cursor.fetchall()
@@ -3343,8 +3575,8 @@ def selectUnknownTextMapFromKeywordPagedWithCount(
             )
             if extra_where_sql:
                 sql_count_fts += f" {extra_where_sql}"
-            _execute_with_fallback(
-                cursor, sql_count_fts, count_params_fts, sql_count_like, count_params_like
+            _execute_fts_with_fallback(
+                cursor, langCode, sql_count_fts, count_params_fts, sql_count_like, count_params_like
             )
         else:
             cursor.execute(sql_count_like, count_params_like)
@@ -3406,7 +3638,7 @@ def countTextMapFromKeyword(
                 like_params=like_params,
                 fts_subquery=fts_subquery,
             )
-            _execute_with_fallback(cursor, sql_fts, params_fts, sql_like, params_like)
+            _execute_fts_with_fallback(cursor, langCode, sql_fts, params_fts, sql_like, params_like)
         else:
             compact_table = (
                 compact_text_cache.resolve_compact_text_table(cursor.connection, langCode)
@@ -3478,7 +3710,7 @@ def _build_source_type_join(source_type: str) -> tuple[str, list]:
     """根据来源类型构建 JOIN 子句，在数据库层过滤结果。"""
     if source_type == "dialogue":
         return (
-            "JOIN dialogue _sj ON _sj.textHash = tm.hash "
+            f"JOIN {_DIALOGUE_SOURCE} _sj ON _sj.textHash = tm.hash "
             "AND NOT EXISTS (SELECT 1 FROM questTalk _qt WHERE _qt.talkId = _sj.talkId) "
             "AND (_sj.coopQuestId IS NULL OR _sj.coopQuestId = 0) ",
             [],
@@ -3576,7 +3808,7 @@ def _build_source_type_like_query(
         sql = (
             f"SELECT DISTINCT tm.hash AS hash, tm.content AS content, {version_select} "
             f"{from_clause}"
-            f"CROSS JOIN textMap tm ON tm.hash = {hash_expr} AND tm.lang = ? "
+            f"CROSS JOIN {_TEXT_SOURCE} tm ON tm.hash = {hash_expr} AND tm.lang = ? "
             f"WHERE {like_sql} "
         )
         params = [*join_params, langCode, *like_params]
@@ -3641,7 +3873,7 @@ def selectTextMapFromKeywordBySourceType(
             sql_fts = _append_version_filter_clause(sql_fts, params_fts, "tm", created_version, updated_version, "textMap")
             sql_fts += f"ORDER BY {match_sort_sql}, length(tm.content), tm.hash LIMIT ? OFFSET ?"
             params_fts.extend([*match_sort_params, limit, offset])
-            _execute_with_fallback(cursor, sql_fts, params_fts, sql_like, params_like)
+            _execute_fts_with_fallback(cursor, langCode, sql_fts, params_fts, sql_like, params_like)
         else:
             compact_table = (
                 compact_text_cache.resolve_compact_text_table(cursor.connection, langCode)
@@ -3650,9 +3882,10 @@ def selectTextMapFromKeywordBySourceType(
             )
             if compact_table is not None:
                 sql_compact = sql_like.replace("FROM textMap tm ", f"FROM {compact_table} tm ", 1)
+                sql_compact = _use_sidecar_sources(cursor, [langCode], sql_compact)
                 _execute_with_fallback(cursor, sql_compact, params_like, sql_like, params_like)
             else:
-                cursor.execute(sql_like, params_like)
+                _execute_text_query(cursor, [langCode], sql_like, params_like)
 
         return cursor.fetchall()
 
@@ -3728,7 +3961,7 @@ def selectTextMapFromKeywordBySourceTypeWithCount(
             )
             sql_fts = _wrap_paged_count(inner_fts_sql)
             params_fts = [*inner_fts_params, *outer_sort_params, limit, offset]
-            _execute_with_fallback(cursor, sql_fts, params_fts, sql_like, params_like)
+            _execute_fts_with_fallback(cursor, langCode, sql_fts, params_fts, sql_like, params_like)
         else:
             compact_table = (
                 compact_text_cache.resolve_compact_text_table(cursor.connection, langCode)
@@ -3737,10 +3970,12 @@ def selectTextMapFromKeywordBySourceTypeWithCount(
             )
             if compact_table is not None:
                 inner_compact_sql = inner_like_sql.replace("FROM textMap tm ", f"FROM {compact_table} tm ", 1)
-                sql_compact = _wrap_paged_count(inner_compact_sql)
+                sql_compact = _use_sidecar_sources(
+                    cursor, [langCode], _wrap_paged_count(inner_compact_sql)
+                )
                 _execute_with_fallback(cursor, sql_compact, params_like, sql_like, params_like)
             else:
-                cursor.execute(sql_like, params_like)
+                _execute_text_query(cursor, [langCode], sql_like, params_like)
 
         raw_rows = cursor.fetchall()
 
@@ -3789,7 +4024,7 @@ def countTextMapFromKeywordBySourceType(
             )
             params_fts = [*join_params, fts_match, langCode, *like_params]
             sql_fts = _append_version_filter_clause(sql_fts, params_fts, "tm", created_version, updated_version, "textMap")
-            _execute_with_fallback(cursor, sql_fts, params_fts, sql_like, params_like)
+            _execute_fts_with_fallback(cursor, langCode, sql_fts, params_fts, sql_like, params_like)
         else:
             compact_table = (
                 compact_text_cache.resolve_compact_text_table(cursor.connection, langCode)
@@ -3798,9 +4033,10 @@ def countTextMapFromKeywordBySourceType(
             )
             if compact_table is not None:
                 sql_compact = sql_like.replace("FROM textMap tm ", f"FROM {compact_table} tm ", 1)
+                sql_compact = _use_sidecar_sources(cursor, [langCode], sql_compact)
                 _execute_with_fallback(cursor, sql_compact, params_like, sql_like, params_like)
             else:
-                cursor.execute(sql_like, params_like)
+                _execute_text_query(cursor, [langCode], sql_like, params_like)
 
         row = cursor.fetchone()
         return int(row[0]) if row else 0
@@ -3856,7 +4092,7 @@ def countTextMapFromKeywordVoice(
                 like_params=like_params,
                 fts_subquery=fts_subquery,
             )
-            _execute_with_fallback(cursor, sql_fts, params_fts, sql_like, params_like)
+            _execute_fts_with_fallback(cursor, langCode, sql_fts, params_fts, sql_like, params_like)
         else:
             compact_table = (
                 compact_text_cache.resolve_compact_text_table(cursor.connection, langCode)
@@ -3905,10 +4141,11 @@ def selectTextMapFromTextHash(textHash: int, langs: list[int] | None = None):
     with closing(conn.cursor()) as cursor:
         if langs is not None and len(langs) > 0:
             langStr = ','.join([str(i) for i in langs])
-            sql1 = f"select content, lang from textMap where hash=? and lang in ({langStr})"
+            sql1 = f"select content, lang from {_TEXT_SOURCE} where hash=? and lang in ({langStr})"
+            _execute_text_query(cursor, langs, sql1, (safe_text_hash,))
         else:
             sql1 = "select content, lang from textMap where hash=?"
-        cursor.execute(sql1, (safe_text_hash,))
+            cursor.execute(sql1, (safe_text_hash,))
         return cursor.fetchall()
 
 
@@ -3939,24 +4176,32 @@ def selectTextMapFromTextHashesBatch(
     result: dict[int, list[tuple[str, int]]] = {}
     chunk_size = 500
     with closing(conn.cursor()) as cursor:
-        lang_clause = ""
-        lang_params: list[int] = []
-        if normalized_langs:
-            lang_placeholders = ",".join("?" for _ in normalized_langs)
-            lang_clause = f" and lang in ({lang_placeholders})"
-            lang_params = normalized_langs
-
-        for start in range(0, len(normalized_ids), chunk_size):
-            chunk = normalized_ids[start:start + chunk_size]
-            hash_placeholders = ",".join("?" for _ in chunk)
-            sql = (
-                f"select hash, content, lang from textMap "
-                f"where hash in ({hash_placeholders}){lang_clause}"
-            )
-            for text_hash, content, lang_id in cursor.execute(sql, [*chunk, *lang_params]).fetchall():
-                if text_hash is None or lang_id is None:
-                    continue
-                result.setdefault(int(text_hash), []).append((content, int(lang_id)))
+        # Languages outside the sidecar are read apart, so they do not send
+        # the covered ones back to textMap.
+        raw_conn = _unwrap_sqlite_connection(cursor.connection)
+        covered = [
+            lang
+            for lang in normalized_langs
+            if compact_text_cache.resolve_compact_text_table(raw_conn, lang) is not None
+        ]
+        others = [lang for lang in normalized_langs if lang not in covered]
+        for lang_group in [group for group in (covered, others) if group] or [[]]:
+            lang_clause = ""
+            if lang_group:
+                lang_placeholders = ",".join("?" for _ in lang_group)
+                lang_clause = f" and lang in ({lang_placeholders})"
+            for start in range(0, len(normalized_ids), chunk_size):
+                chunk = normalized_ids[start:start + chunk_size]
+                hash_placeholders = ",".join("?" for _ in chunk)
+                sql = (
+                    f"select hash, content, lang from {_TEXT_SOURCE} "
+                    f"where hash in ({hash_placeholders}){lang_clause}"
+                )
+                _execute_text_query(cursor, lang_group, sql, [*chunk, *lang_group])
+                for text_hash, content, lang_id in cursor.fetchall():
+                    if text_hash is None or lang_id is None:
+                        continue
+                    result.setdefault(int(text_hash), []).append((content, int(lang_id)))
     return result
 
 
@@ -3978,6 +4223,10 @@ def selectVoicePathsFromTextHashesBatch(text_hashes: list[int]) -> dict[int, lis
         if _table_exists("dialogue") and _table_exists("voice"):
             for start in range(0, len(normalized_ids), chunk_size):
                 chunk = normalized_ids[start:start + chunk_size]
+                lines = _query_dialogue_lines("hash, voicePath", chunk)
+                if lines is not None:
+                    resolved_paths.update((int(key), path) for key, path in lines if path)
+                    continue
                 placeholders = ",".join("?" for _ in chunk)
                 rows = cursor.execute(
                     f"select dialogue.textHash, voice.voicePath from dialogue "
@@ -4028,10 +4277,10 @@ def getTextMapVersionInfo(textHash: int, preferred_lang: int | None = None):
     with closing(conn.cursor()) as cursor:
         if preferred_lang is not None:
             sql = (
-                f"select {created_expr}, {updated_expr} from textMap tm "
+                f"select {created_expr}, {updated_expr} from {_TEXT_SOURCE} tm "
                 "where tm.hash=? and tm.lang=? limit 1"
             )
-            cursor.execute(sql, (textHash, preferred_lang))
+            _execute_text_query(cursor, [preferred_lang], sql, (textHash, preferred_lang))
             row = cursor.fetchone()
             if row:
                 # 即使版本信息为空，也返回首选语言的版本信息
@@ -4061,14 +4310,13 @@ def getTextMapVersionInfoBatch(
             placeholders = ",".join("?" for _ in chunk)
             sql = (
                 f"select tm.hash, vdc.raw_version, vdu.raw_version "
-                f"from textMap tm "
+                f"from {_TEXT_SOURCE} tm "
                 f"left join {_VERSION_DIM_TABLE} vdc on vdc.id = tm.created_version_id "
                 f"left join {_VERSION_DIM_TABLE} vdu on vdu.id = tm.updated_version_id "
                 f"where tm.lang=? and tm.hash in ({placeholders})"
             )
-            for text_hash, created_raw, updated_raw in cursor.execute(
-                sql, [preferred_lang, *chunk]
-            ).fetchall():
+            _execute_text_query(cursor, [preferred_lang], sql, [preferred_lang, *chunk])
+            for text_hash, created_raw, updated_raw in cursor.fetchall():
                 if text_hash is not None:
                     result[int(text_hash)] = (created_raw, updated_raw)
     return result
@@ -4236,9 +4484,9 @@ def getVersionFilterValues() -> dict[str, list[str]]:
 
 def getSourceFromFetter(textHash: int, langCode: int = 1):
     with closing(conn.cursor()) as cursor:
-        sql1 = ('select avatarId, content from fetters, textMap '
+        sql1 = (f'select avatarId, content from fetters, {_TEXT_SOURCE} '
                 'where voiceFileTextTextMapHash=? and voiceTitleTextMapHash = hash and lang=?')
-        cursor.execute(sql1, (textHash, langCode))
+        _execute_text_query(cursor, [langCode], sql1, (textHash, langCode))
         ans = cursor.fetchall()
         if len(ans) == 0:
             return None
@@ -4262,6 +4510,10 @@ def selectTextHashesWithKnownPrimarySource(text_hashes: list[int]) -> set[int]:
         normalized_ids.append(normalized)
     if not normalized_ids:
         return set()
+
+    matches, normalized_ids = _split_known_source_hashes(normalized_ids)
+    if not normalized_ids:
+        return matches
 
     placeholders = ",".join("?" for _ in normalized_ids)
     query_specs: list[str] = []
@@ -4302,7 +4554,6 @@ def selectTextHashesWithKnownPrimarySource(text_hashes: list[int]) -> set[int]:
             f"WHERE titleTextMapHash IN ({placeholders})"
         )
 
-    matches: set[int] = set()
     with closing(conn.cursor()) as cursor:
         for sql in query_specs:
             try:
@@ -5285,6 +5536,9 @@ def getTalkInfo(textHash):
         try:
             # 确保 textHash 是整数类型
             textHash_int = int(textHash)
+            lines = _query_dialogue_lines("talkId, talkerType, talkerId, coopQuestId", [textHash_int])
+            if lines is not None:
+                return lines[0] if lines else None
             sql1 = 'select talkerType, talkerId, talkId, coopQuestId from dialogue where textHash=?'
             cursor.execute(sql1, (textHash_int,))
             ans = cursor.fetchall()
@@ -5305,8 +5559,8 @@ def getTalkerName(talkerType: str, talkerId: int, langCode: int = 1):
     with closing(conn.cursor()) as cursor:
         talkerName = None
         if talkerType == "TALK_ROLE_NPC":
-            sqlGetNpcName = 'select content from npc, textMap where npcId = ? and textHash = hash and lang = ?'
-            cursor.execute(sqlGetNpcName, (talkerId, langCode))
+            sqlGetNpcName = f'select content from npc, {_TEXT_SOURCE} where npcId = ? and textHash = hash and lang = ?'
+            _execute_text_query(cursor, [langCode], sqlGetNpcName, (talkerId, langCode))
             ansNpcName = cursor.fetchall()
             if len(ansNpcName) > 0:
                 talkerName = ansNpcName[0][0]
@@ -5346,9 +5600,9 @@ def getTalkQuestId(talkId: int):
 
 def getQuestName(questId, langCode) -> str:
     with closing(conn.cursor()) as cursor:
-        sql2 = ('select content from quest, textMap '
+        sql2 = (f'select content from quest, {_TEXT_SOURCE} '
                 'where quest.questId=? and titleTextMapHash=hash and lang=?')
-        cursor.execute(sql2, (questId, langCode))
+        _execute_text_query(cursor, [langCode], sql2, (questId, langCode))
         ans2 = cursor.fetchall()
         if len(ans2) == 0:
             return "对话文本"
@@ -5362,15 +5616,15 @@ def getQuestName(questId, langCode) -> str:
             return questTitle
         chapterTitleTextMapHash, chapterNumTextMapHash = ans3[0]
 
-        sql4 = 'select content from textMap where hash=? and lang=?'
-        cursor.execute(sql4, (chapterTitleTextMapHash, langCode))
+        sql4 = f'select content from {_TEXT_SOURCE} where hash=? and lang=?'
+        _execute_text_query(cursor, [langCode], sql4, (chapterTitleTextMapHash, langCode))
         ans4 = cursor.fetchall()
         if len(ans4) == 0:
             return questTitle
 
         chapterTitleText = _normalize_output_text(ans4[0][0], langCode)
 
-        cursor.execute(sql4, (chapterNumTextMapHash, langCode))
+        _execute_text_query(cursor, [langCode], sql4, (chapterNumTextMapHash, langCode))
         ans5 = cursor.fetchall()
 
         if len(ans5) > 0:
@@ -5414,8 +5668,11 @@ def getSourceFromDialogue(textHash: int, langCode: int = 1) -> str | None:
 
 def getManualTextMap(placeHolderName, lang):
     with closing(conn.cursor()) as cursor:
-        sql1 = 'select content from manualTextMap, textMap where textMapId=? and textHash = hash and lang=?'
-        cursor.execute(sql1, (placeHolderName, lang))
+        sql1 = (
+            f"select content from manualTextMap, {_TEXT_SOURCE} "
+            "where textMapId=? and textHash = hash and lang=?"
+        )
+        _execute_text_query(cursor, [lang], sql1, (placeHolderName, lang))
         ans = cursor.fetchall()
         if len(ans) == 0:
             return None
@@ -5706,6 +5963,36 @@ def getDialogueGroupVersionInfo(
 ) -> tuple[str | None, str | None]:
     source_lang_code = config.getSourceLanguage() if langCode is None else langCode
     with closing(conn.cursor()) as cursor:
+        tables = (
+            compact_text_cache.resolve_npc_dialogue_group_tables(
+                _unwrap_sqlite_connection(cursor.connection), source_lang_code
+            )
+            if config.getEnableTextMapFts()
+            else None
+        )
+        if tables is not None:
+            try:
+                row = cursor.execute(
+                    "select vc.raw_version, vu.raw_version "
+                    f"from {tables[1]} gv "
+                    "left join version_dim vc on vc.id = gv.created_version_id "
+                    "left join version_dim vu on vu.id = gv.updated_version_id "
+                    "where gv.lang = ? and gv.talkId = ? and gv.coopQuestId = ? "
+                    "and gv.dialogueIdFallback = ?",
+                    (
+                        source_lang_code,
+                        talkId,
+                        -1 if coopQuestId is None else coopQuestId,
+                        -1 if dialogueIdFallback is None else dialogueIdFallback,
+                    ),
+                ).fetchone()
+            except sqlite3.DatabaseError as exc:
+                if "interrupted" in str(exc).lower():
+                    raise
+                row = None
+            # Only NPC groups outside quests are stored; others use the main tables.
+            if row is not None:
+                return row[0], row[1]
         if dialogueIdFallback is not None:
             where_sql = "dg.dialogueId = ?"
             params: list[object] = [source_lang_code, dialogueIdFallback]
@@ -6098,12 +6385,31 @@ def getReadableVersionInfo(readableId: int | None = None, fileName: str | None =
 
 def getTextMapContent(textHash: int, langCode: int):
     with closing(conn.cursor()) as cursor:
-        sql = "select content from textMap where hash=? and lang=?"
-        cursor.execute(sql, (textHash, langCode))
+        sql = f"select content from {_TEXT_SOURCE} where hash=? and lang=?"
+        _execute_text_query(cursor, [langCode], sql, (textHash, langCode))
         ans = cursor.fetchall()
         if len(ans) > 0:
             return ans[0][0]
         return None
+
+
+def getReadableTitlesBatch(title_hashes: list[int], lang_code: int) -> dict[int, str]:
+    """Raw readable titles by text hash; hashes without text are left out."""
+    unique_hashes = sorted({int(value) for value in title_hashes if value is not None})
+    titles: dict[int, str] = {}
+    with closing(conn.cursor()) as cursor:
+        for start in range(0, len(unique_hashes), 500):
+            chunk = unique_hashes[start : start + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            _execute_label_query(
+                cursor,
+                lang_code,
+                f"select tm.hash, tm.content from {_LABEL_SOURCE} tm "
+                f"where tm.lang = ? and tm.hash in ({placeholders})",
+                [lang_code, *chunk],
+            )
+            titles.update((int(row[0]), row[1]) for row in cursor.fetchall() if row[1])
+    return titles
 
 
 def selectQuestByTitleKeyword(
@@ -6121,7 +6427,7 @@ def selectQuestByTitleKeyword(
         normalized_length_sql = f"length({_build_normalized_match_expr('textMap.content', langCode)})"
         sql = (
             f"select quest.questId, textMap.content, {source_type_select} as source_type, {version_select} from quest "
-            "cross join textMap on quest.titleTextMapHash=textMap.hash and textMap.lang=? "
+            f"cross join {_LABEL_SOURCE} as textMap on quest.titleTextMapHash=textMap.hash and textMap.lang=? "
             f"where {like_sql} "
         )
         params = [langCode, *like_params]
@@ -6132,6 +6438,7 @@ def selectQuestByTitleKeyword(
             created_version,
             updated_version,
             "quest",
+            langCode,
         )
         sql = _append_quest_source_type_filter_clause(sql, params, "quest", source_type)
         sql += (
@@ -6139,7 +6446,7 @@ def selectQuestByTitleKeyword(
             "limit 200"
         )
         params.extend(match_sort_params)
-        cursor.execute(sql, params)
+        _execute_label_query(cursor, langCode, sql, params)
         return cursor.fetchall()
 
 
@@ -6160,7 +6467,7 @@ def selectQuestByIdContains(
         sql = (
             f"select quest.questId, textMap.content, {source_type_select} as source_type, {version_select} "
             "from quest "
-            "left join textMap on quest.titleTextMapHash=textMap.hash and textMap.lang=? "
+            f"left join {_LABEL_SOURCE} as textMap on quest.titleTextMapHash=textMap.hash and textMap.lang=? "
             "where cast(quest.questId as text) like ? escape '\\' "
         )
         params = [langCode, pattern]
@@ -6176,7 +6483,7 @@ def selectQuestByIdContains(
         sql = _append_quest_source_type_filter_clause(sql, params, "quest", source_type)
         sql += f"order by {match_sort_sql}, {normalized_length_sql} limit 200"
         params.extend(match_sort_params)
-        cursor.execute(sql, params)
+        _execute_label_query(cursor, langCode, sql, params)
         return cursor.fetchall()
 
 
@@ -6222,8 +6529,8 @@ def selectQuestByContentKeyword(
                 "descText.content as matched_text, "
                 f"{source_type_select} as source_type, {version_select}, 0 as best_rank "
                 "from quest "
-                "cross join textMap descText on quest.descTextMapHash = descText.hash and descText.lang = ? "
-                "left join textMap titleText on quest.titleTextMapHash = titleText.hash and titleText.lang = ? "
+                f"cross join {_LABEL_SOURCE} descText on quest.descTextMapHash = descText.hash and descText.lang = ? "
+                f"left join {_LABEL_SOURCE} titleText on quest.titleTextMapHash = titleText.hash and titleText.lang = ? "
                 f"where {desc_like_sql} and {desc_filter_sql} "
             )
             params_desc: list = [langCode, langCode, *desc_like_params, *desc_filter_params]
@@ -6238,7 +6545,8 @@ def selectQuestByContentKeyword(
             )
             sql_desc = _append_quest_source_type_filter_clause(sql_desc, params_desc, "quest", source_type)
             sql_desc += "order by quest.questId limit 200"
-            desc_rows = cursor.execute(sql_desc, params_desc).fetchall()
+            _execute_label_query(cursor, langCode, sql_desc, params_desc)
+            desc_rows = cursor.fetchall()
             if len(desc_rows) >= 200:
                 return desc_rows[:200]
 
@@ -6251,12 +6559,28 @@ def selectQuestByContentKeyword(
             exclude_desc_sql = f"and quest.questId not in ({placeholders}) "
             exclude_params.extend(desc_quest_ids)
 
+        # Finding the quest of each matched line reads the main tables at random.
+        use_sidecar = has_tdc and config.getEnableTextMapFts()
+        raw_conn = _unwrap_sqlite_connection(cursor.connection)
+        dialogue_quest_table = (
+            compact_text_cache.resolve_dialogue_quest_table(raw_conn, langCode)
+            if use_sidecar
+            else None
+        )
+        label_table = (
+            compact_text_cache.resolve_label_text_table(raw_conn, langCode)
+            if use_sidecar
+            else None
+        )
+
         def _build_dialogue_query(
             tm_table: str,
             use_fts: bool,
             fts_match: str | None = None,
             fts_subquery: str | None = None,
+            quest_table: str | None = None,
         ) -> tuple[str, list]:
+            title_table = (label_table if quest_table is not None else None) or "textMap"
             tm_like_sql, tm_like_params = _build_keyword_like_clause("tm.content", keyword, langCode)
             dialogue_filter_sql, dialogue_filter_params = _quest_text_not_excluded_clause("matched_tm.content")
             params: list = []
@@ -6288,12 +6612,17 @@ def selectQuestByContentKeyword(
                 )
                 params.extend([langCode, *tm_like_params])
 
+            quest_join = (
+                f"cross join {quest_table} qt on qt.hash = matched_tm.hash "
+                if quest_table is not None
+                else _dialogue_join_from_tm("matched_tm")
+            )
             sql = (
                 matched_tm_cte
                 + "matched_dlg as ("
                 + "select qt.questId as questId, min(matched_tm.content) as matched_text "
                 + "from matched_tm "
-                + _dialogue_join_from_tm("matched_tm")
+                + quest_join
                 + f"where {dialogue_filter_sql} "
                 + "group by qt.questId"
                 + "), top_quests as ("
@@ -6322,7 +6651,7 @@ def selectQuestByContentKeyword(
                 f"{source_type_select} as source_type, {version_select}, 1 as best_rank "
                 "from top_quests "
                 "cross join quest on top_quests.questId = quest.questId "
-                "left join textMap titleText on quest.titleTextMapHash = titleText.hash and titleText.lang = ? "
+                f"left join {title_table} titleText on quest.titleTextMapHash = titleText.hash and titleText.lang = ? "
                 "order by quest.questId"
             )
             params.extend([remaining, langCode])
@@ -6337,8 +6666,9 @@ def selectQuestByContentKeyword(
                 use_fts=True,
                 fts_match=fts_match,
                 fts_subquery=fts_subquery,
+                quest_table=dialogue_quest_table,
             )
-            _execute_with_fallback(cursor, sql_fts, params_fts, sql_like, params_like)
+            _execute_fts_with_fallback(cursor, langCode, sql_fts, params_fts, sql_like, params_like)
         else:
             compact_table = (
                 compact_text_cache.resolve_compact_text_table(cursor.connection, langCode)
@@ -6346,7 +6676,9 @@ def selectQuestByContentKeyword(
                 else None
             )
             if compact_table is not None:
-                sql_compact, params_compact = _build_dialogue_query(compact_table, use_fts=False)
+                sql_compact, params_compact = _build_dialogue_query(
+                    compact_table, use_fts=False, quest_table=dialogue_quest_table
+                )
                 _execute_with_fallback(cursor, sql_compact, params_compact, sql_like, params_like)
             else:
                 cursor.execute(sql_like, params_like)
@@ -6436,9 +6768,34 @@ def selectNpcDialogueSearchEntries(
     updated_version: str | None = None,
     limit: int | None = 200,
 ):
-    with closing(conn.cursor()) as cursor:
-        keyword_text = fts_tokenizer.trim_search_keyword(keyword)
-        source_lang_code = config.getSourceLanguage()
+    keyword_text = fts_tokenizer.trim_search_keyword(keyword)
+    source_lang_code = config.getSourceLanguage()
+    name_join = (
+        "cross join textMap npcName on npc.textHash = npcName.hash and npcName.lang = ? "
+    )
+    # Reads every line the NPC speaks (tens of thousands for main characters).
+    npc_updated_cte = (
+        "npc_updated_ranked as ("
+        "select visible.npcId as npcId, visible.npcName as npcName, vd.raw_version as dialogue_updated_version, "
+        "coalesce(vd.version_tag, '') as dialogue_updated_tag, "
+        "coalesce(vd.version_sort_key, -1) as dialogue_updated_sort_key, "
+        "row_number() over ("
+        "partition by visible.npcId "
+        "order by coalesce(vd.version_sort_key, -1) desc, vd.id desc"
+        ") as row_num "
+        "from visible_npc visible "
+        f"cross join {_DIALOGUE_SOURCE} d on d.talkerType = 'TALK_ROLE_NPC' and d.talkerId = visible.npcId "
+        f"cross join {_TEXT_SOURCE} tm on tm.hash = d.textHash and tm.lang = ? "
+        "cross join version_dim vd on vd.id = tm.updated_version_id "
+        "where tm.updated_version_id is not null"
+        "), npc_updated as ("
+        "select npcId, npcName, dialogue_updated_version, dialogue_updated_tag, dialogue_updated_sort_key "
+        "from npc_updated_ranked "
+        "where row_num = 1"
+        "), "
+    )
+
+    def build_query(name_join: str, npc_updated_cte: str) -> tuple[str, list[object]]:
         sql = (
             "with base_npc as materialized ("
             "select npc.npcId as npcId, npcName.content as npcName, "
@@ -6446,7 +6803,7 @@ def selectNpcDialogueSearchEntries(
             "coalesce(vd_created.version_tag, '') as created_version_tag, "
             "coalesce(vd_created.version_sort_key, 2147483647) as created_version_sort_key "
             "from npc "
-            "cross join textMap npcName on npc.textHash = npcName.hash and npcName.lang = ? "
+            f"{name_join}"
             "left join version_dim vd_created on vd_created.id = npc.created_version_id "
             "where 1=1 "
         )
@@ -6461,7 +6818,7 @@ def selectNpcDialogueSearchEntries(
             "base.created_version_tag, base.created_version_sort_key "
             "from base_npc base "
             "where exists ("
-            "select 1 from dialogue d "
+            f"select 1 from {_DIALOGUE_SOURCE} d "
             "where d.talkerType = 'TALK_ROLE_NPC' and d.talkerId = base.npcId "
             "and not exists ("
             "select 1 from questTalk qt "
@@ -6470,24 +6827,8 @@ def selectNpcDialogueSearchEntries(
             + ")"
             ")"
             ")"
-            "), npc_updated_ranked as ("
-            "select visible.npcId as npcId, visible.npcName as npcName, vd.raw_version as dialogue_updated_version, "
-            "coalesce(vd.version_tag, '') as dialogue_updated_tag, "
-            "coalesce(vd.version_sort_key, -1) as dialogue_updated_sort_key, "
-            "row_number() over ("
-            "partition by visible.npcId "
-            "order by coalesce(vd.version_sort_key, -1) desc, vd.id desc"
-            ") as row_num "
-            "from visible_npc visible "
-            "cross join dialogue d on d.talkerType = 'TALK_ROLE_NPC' and d.talkerId = visible.npcId "
-            "cross join textMap tm on tm.hash = d.textHash and tm.lang = ? "
-            "cross join version_dim vd on vd.id = tm.updated_version_id "
-            "where tm.updated_version_id is not null"
-            "), npc_updated as ("
-            "select npcId, npcName, dialogue_updated_version, dialogue_updated_tag, dialogue_updated_sort_key "
-            "from npc_updated_ranked "
-            "where row_num = 1"
-            "), group_created_ranked as ("
+            f"), {npc_updated_cte}"
+            "group_created_ranked as ("
             "select visible.npcName as npcName, visible.created_version as created_version, "
             "visible.created_version_tag as created_version_tag, "
             "row_number() over ("
@@ -6544,7 +6885,47 @@ def selectNpcDialogueSearchEntries(
         if limit is not None:
             sql += "limit ?"
             params.append(int(limit))
-        cursor.execute(sql, params)
+        return sql, params
+
+    with closing(conn.cursor()) as cursor:
+        sql, params = build_query(name_join, npc_updated_cte)
+        raw_conn = _unwrap_sqlite_connection(cursor.connection)
+        use_sidecar = config.getEnableTextMapFts()
+        name_table = (
+            compact_text_cache.resolve_npc_text_table(raw_conn, langCode) if use_sidecar else None
+        )
+        version_table = (
+            compact_text_cache.resolve_npc_text_table(raw_conn, source_lang_code)
+            if use_sidecar
+            else None
+        )
+        if name_table is None and version_table is None:
+            _execute_text_query(cursor, [source_lang_code], sql, params)
+        else:
+            # Both variants bind the same parameters in the same order.
+            sidecar_sql, _ = build_query(
+                name_join
+                if name_table is None
+                else (
+                    f"cross join {name_table} npcName on npcName.npcId = npc.npcId "
+                    "and npcName.lang = ? and npcName.content is not null "
+                ),
+                npc_updated_cte
+                if version_table is None
+                else (
+                    "npc_updated as ("
+                    "select visible.npcId as npcId, visible.npcName as npcName, "
+                    "vd.raw_version as dialogue_updated_version, "
+                    "coalesce(vd.version_tag, '') as dialogue_updated_tag, "
+                    "coalesce(vd.version_sort_key, -1) as dialogue_updated_sort_key "
+                    "from visible_npc visible "
+                    f"cross join {version_table} nv on nv.npcId = visible.npcId and nv.lang = ? "
+                    "cross join version_dim vd on vd.id = nv.updated_version_id"
+                    "), "
+                ),
+            )
+            sidecar_sql = _use_sidecar_sources(cursor, [source_lang_code], sidecar_sql)
+            _execute_with_fallback(cursor, sidecar_sql, params, sql, params)
         return cursor.fetchall()
 
 
@@ -6600,24 +6981,45 @@ def getNpcNonTaskDialogueStats(npcId: int) -> tuple[int, int]:
         return int(row[0] or 0), int(row[1] or 0)
 
 
+def _npc_dialogue_group_source(
+    cursor: sqlite3.Cursor,
+    npc_count: int,
+) -> tuple[str, str] | None:
+    """Sidecar SQL for the non-quest dialogue groups of some NPCs.
+
+    Returns the "mg" CTE (binds the NPC IDs) and the joins that add the created (vc)
+    and updated (vu) versions (bind the source language), or None without the sidecar.
+    """
+    if not config.getEnableTextMapFts():
+        return None
+    tables = compact_text_cache.resolve_npc_dialogue_group_tables(
+        _unwrap_sqlite_connection(cursor.connection), config.getSourceLanguage()
+    )
+    if tables is None:
+        return None
+    group_table, version_table = tables
+    placeholders = ",".join("?" for _ in range(npc_count))
+    group_cte = (
+        "mg as materialized ("
+        "select g.talkId as talkId, nullif(g.coopQuestId, -1) as coopQuestId, "
+        "nullif(g.dialogueIdFallback, -1) as dialogueIdFallback, "
+        "min(g.sortDialogueId) as sortDialogueId, max(g.lineCount) as lineCount "
+        f"from {group_table} g where g.npcId in ({placeholders}) "
+        "group by g.talkId, g.coopQuestId, g.dialogueIdFallback"
+        ")"
+    )
+    version_join = (
+        f"left join {version_table} gv on gv.lang = ? and gv.talkId = mg.talkId "
+        "and gv.coopQuestId = coalesce(mg.coopQuestId, -1) "
+        "and gv.dialogueIdFallback = coalesce(mg.dialogueIdFallback, -1) "
+        "left join version_dim vc on vc.id = gv.created_version_id "
+        "left join version_dim vu on vu.id = gv.updated_version_id "
+    )
+    return group_cte, version_join
+
+
 def countNpcNonTaskDialogueGroups(npcId: int) -> int:
-    with closing(conn.cursor()) as cursor:
-        row = cursor.execute(
-            "with matching_groups as ("
-            "select d.talkId as talkId, "
-            "d.coopQuestId as coopQuestId, "
-            "case when d.talkId = 0 and d.coopQuestId is null then d.dialogueId else null end as dialogueIdFallback "
-            "from dialogue d "
-            "left join questTalk qt on qt.talkId = d.talkId and ("
-            + _quest_talk_dialogue_join_condition("qt", "d")
-            + ") "
-            "where d.talkerType = 'TALK_ROLE_NPC' and d.talkerId = ? and qt.questId is null "
-            "group by d.talkId, d.coopQuestId, case when d.talkId = 0 and d.coopQuestId is null then d.dialogueId else null end"
-            ") "
-            "select count(*) from matching_groups",
-            (npcId,),
-        ).fetchone()
-        return int(row[0] or 0) if row else 0
+    return countNpcNonTaskDialogueGroupsForNpcIds([npcId])
 
 
 def countNpcNonTaskDialogueGroupsForNpcIds(npcIds: list[int]) -> int:
@@ -6635,7 +7037,7 @@ def countNpcNonTaskDialogueGroupsForNpcIds(npcIds: list[int]) -> int:
 
     with closing(conn.cursor()) as cursor:
         placeholders = ",".join("?" for _ in normalized_ids)
-        row = cursor.execute(
+        sql = (
             "with matching_groups as ("
             "select d.talkId as talkId, "
             "d.coopQuestId as coopQuestId, "
@@ -6647,9 +7049,20 @@ def countNpcNonTaskDialogueGroupsForNpcIds(npcIds: list[int]) -> int:
             f"where d.talkerType = 'TALK_ROLE_NPC' and d.talkerId in ({placeholders}) and qt.questId is null "
             "group by d.talkId, d.coopQuestId, case when d.talkId = 0 and d.coopQuestId is null then d.dialogueId else null end"
             ") "
-            "select count(*) from matching_groups",
-            normalized_ids,
-        ).fetchone()
+            "select count(*) from matching_groups"
+        )
+        groups = _npc_dialogue_group_source(cursor, len(normalized_ids))
+        if groups is None:
+            cursor.execute(sql, normalized_ids)
+        else:
+            _execute_with_fallback(
+                cursor,
+                f"with {groups[0]} select count(*) from mg",
+                normalized_ids,
+                sql,
+                normalized_ids,
+            )
+        row = cursor.fetchone()
         return int(row[0] or 0) if row else 0
 
 
@@ -6658,49 +7071,7 @@ def selectNpcNonTaskDialogueGroupPage(
     limit: int,
     offset: int = 0,
 ):
-    source_lang_code = config.getSourceLanguage()
-    with closing(conn.cursor()) as cursor:
-        group_join = (
-            "((mg.dialogueIdFallback is not null and dg.dialogueId = mg.dialogueIdFallback) "
-            "or (mg.dialogueIdFallback is null and dg.talkId = mg.talkId "
-            "and ((mg.coopQuestId is null and dg.coopQuestId is null) "
-            "or dg.coopQuestId = mg.coopQuestId)))"
-        )
-        created_sort_key_expr = (
-            "select coalesce(vd.version_sort_key, 2147483647) "
-            "from dialogue dg "
-            "join textMap tm on tm.hash = dg.textHash and tm.lang = ? "
-            "join version_dim vd on vd.id = tm.created_version_id "
-            f"where {group_join} and tm.created_version_id is not null "
-            "order by coalesce(vd.version_sort_key, 2147483647) asc, vd.id asc "
-            "limit 1"
-        )
-        params: list[object] = [npcId, source_lang_code, max(1, int(limit))]
-        sql = (
-            "with matching_groups as ("
-            "select d.talkId as talkId, "
-            "d.coopQuestId as coopQuestId, "
-            "case when d.talkId = 0 and d.coopQuestId is null then d.dialogueId else null end as dialogueIdFallback, "
-            "min(d.dialogueId) as sortDialogueId "
-            "from dialogue d "
-            "left join questTalk qt on qt.talkId = d.talkId and ("
-            + _quest_talk_dialogue_join_condition("qt", "d")
-            + ") "
-            "where d.talkerType = 'TALK_ROLE_NPC' and d.talkerId = ? and qt.questId is null "
-            "group by d.talkId, d.coopQuestId, case when d.talkId = 0 and d.coopQuestId is null then d.dialogueId else null end"
-            ") "
-            "select mg.talkId, mg.coopQuestId, mg.dialogueIdFallback, mg.sortDialogueId, count(dg.dialogueId) as lineCount "
-            "from matching_groups mg "
-            f"join dialogue dg on {group_join} "
-            "group by mg.talkId, mg.coopQuestId, mg.dialogueIdFallback, mg.sortDialogueId "
-            f"order by coalesce(({created_sort_key_expr}), 2147483647), mg.sortDialogueId "
-            "limit ?"
-        )
-        if offset and int(offset) > 0:
-            sql += " offset ?"
-            params.append(int(offset))
-        cursor.execute(sql, params)
-        return cursor.fetchall()
+    return selectNpcNonTaskDialogueGroupPageForNpcIds([npcId], limit, offset)
 
 
 def selectNpcNonTaskDialogueGroupPageForNpcIds(
@@ -6762,7 +7133,27 @@ def selectNpcNonTaskDialogueGroupPageForNpcIds(
         if offset and int(offset) > 0:
             sql += " offset ?"
             params.append(int(offset))
-        cursor.execute(sql, params)
+        groups = _npc_dialogue_group_source(cursor, len(normalized_ids))
+        if groups is None:
+            cursor.execute(sql, params)
+        else:
+            group_cte, version_join = groups
+            _execute_with_fallback(
+                cursor,
+                f"with {group_cte} "
+                "select mg.talkId, mg.coopQuestId, mg.dialogueIdFallback, mg.sortDialogueId, mg.lineCount "
+                f"from mg {version_join}"
+                "order by coalesce(vc.version_sort_key, 2147483647), mg.sortDialogueId "
+                "limit ? offset ?",
+                [
+                    *normalized_ids,
+                    source_lang_code,
+                    max(1, int(limit)),
+                    max(0, int(offset or 0)),
+                ],
+                sql,
+                params,
+            )
         return cursor.fetchall()
 
 
@@ -6961,7 +7352,27 @@ def selectNpcNonTaskDialogueGroupSummariesForNpcIds(
             params.extend([source_lang_code, updated_tag])
         sql += f"order by coalesce(({created_sort_key_expr}), 2147483647), mg.sortDialogueId"
         params.append(source_lang_code)
-        cursor.execute(sql, params)
+        groups = _npc_dialogue_group_source(cursor, len(normalized_ids))
+        if groups is None:
+            cursor.execute(sql, params)
+        else:
+            group_cte, version_join = groups
+            sidecar_sql = (
+                f"with {group_cte} "
+                "select mg.talkId, mg.coopQuestId, mg.dialogueIdFallback, mg.sortDialogueId, "
+                "mg.lineCount, vc.raw_version, vu.raw_version "
+                f"from mg {version_join}"
+                "where 1=1 "
+            )
+            sidecar_params: list[object] = [*normalized_ids, source_lang_code]
+            if created_tag:
+                sidecar_sql += "and coalesce(vc.version_tag, '') = ? "
+                sidecar_params.append(created_tag)
+            if updated_tag:
+                sidecar_sql += "and coalesce(vu.version_tag, '') = ? "
+                sidecar_params.append(updated_tag)
+            sidecar_sql += "order by coalesce(vc.version_sort_key, 2147483647), mg.sortDialogueId"
+            _execute_with_fallback(cursor, sidecar_sql, sidecar_params, sql, params)
         return cursor.fetchall()
 
 
@@ -7149,8 +7560,8 @@ def selectQuestByChapterKeyword(
             "chapterTitle.content as chapter_title, "
             "chapterNum.content as chapter_num "
             "from chapter "
-            "left join textMap as chapterTitle on chapter.chapterTitleTextMapHash=chapterTitle.hash and chapterTitle.lang=? "
-            "left join textMap as chapterNum on chapter.chapterNumTextMapHash=chapterNum.hash and chapterNum.lang=? "
+            f"left join {_LABEL_SOURCE} as chapterTitle on chapter.chapterTitleTextMapHash=chapterTitle.hash and chapterTitle.lang=? "
+            f"left join {_LABEL_SOURCE} as chapterNum on chapter.chapterNumTextMapHash=chapterNum.hash and chapterNum.lang=? "
             f"where ({title_like_sql} or {num_like_sql})"
             ") "
             "select quest.questId, questTitle.content, mc.chapter_title, mc.chapter_num, "
@@ -7158,7 +7569,7 @@ def selectQuestByChapterKeyword(
             f"{version_select} "
             "from matched_chapters mc "
             "cross join quest on quest.chapterId=mc.chapterId "
-            "left join textMap as questTitle on quest.titleTextMapHash=questTitle.hash and questTitle.lang=? "
+            f"left join {_LABEL_SOURCE} as questTitle on quest.titleTextMapHash=questTitle.hash and questTitle.lang=? "
             "where 1=1 "
         )
         params = [
@@ -7184,7 +7595,7 @@ def selectQuestByChapterKeyword(
             "limit 200"
         )
         params.extend([exact, exact])
-        cursor.execute(sql, params)
+        _execute_label_query(cursor, langCode, sql, params)
         return cursor.fetchall()
 
 
@@ -7235,13 +7646,12 @@ def getQuestChapterNamesBatch(quest_ids: list[int], lang_code: int) -> dict[int,
                 "select q.questId, title_tm.content, num_tm.content "
                 "from quest q "
                 "join chapter c on c.chapterId = q.chapterId "
-                "join textMap title_tm on title_tm.hash = c.chapterTitleTextMapHash and title_tm.lang = ? "
-                "left join textMap num_tm on num_tm.hash = c.chapterNumTextMapHash and num_tm.lang = ? "
+                f"join {_LABEL_SOURCE} title_tm on title_tm.hash = c.chapterTitleTextMapHash and title_tm.lang = ? "
+                f"left join {_LABEL_SOURCE} num_tm on num_tm.hash = c.chapterNumTextMapHash and num_tm.lang = ? "
                 f"where q.questId in ({placeholders})"
             )
-            for quest_id, chapter_title, chapter_num in cursor.execute(
-                sql, [lang_code, lang_code, *chunk]
-            ).fetchall():
+            _execute_label_query(cursor, lang_code, sql, [lang_code, lang_code, *chunk])
+            for quest_id, chapter_title, chapter_num in cursor.fetchall():
                 if quest_id is None:
                     continue
                 qid = int(quest_id)
@@ -7416,7 +7826,7 @@ def selectReadableByTitleKeyword(
         sql = (f"select readable.fileName, readable.readableId, readable.titleTextMapHash, textMap.content, "
                f"{version_select} "
                f"from readable {readable_meta_join}"
-               "cross join textMap on readable.titleTextMapHash=textMap.hash and textMap.lang=? "
+               f"cross join {_LABEL_SOURCE} as textMap on readable.titleTextMapHash=textMap.hash and textMap.lang=? "
                f"where readable.lang in ({readable_lang_placeholders}) "
                f"and {like_sql} ")
         params = [langCode] + readable_langs + list(like_params)
@@ -7441,7 +7851,7 @@ def selectReadableByTitleKeyword(
                 sql += "limit -1 "
             sql += "offset ? "
             params.append(offset)
-        cursor.execute(sql, params)
+        _execute_label_query(cursor, langCode, sql, params)
         return cursor.fetchall()
 
 
@@ -7723,7 +8133,7 @@ def _build_matched_npc_cte(speaker_keyword: str, lang_code: int) -> tuple[str, l
         "with matched_npc as materialized ("
         "select npc.npcId as npcId, npcName.content as npc_name "
         "from npc "
-        "cross join textMap as npcName on npc.textHash = npcName.hash and npcName.lang = ? "
+        f"cross join {_TEXT_SOURCE} as npcName on npc.textHash = npcName.hash and npcName.lang = ? "
         f"where {speaker_like_sql}"
         ") "
     )
@@ -7736,7 +8146,7 @@ def _build_matched_avatar_cte(speaker_keyword: str, lang_code: int) -> tuple[str
         "with matched_avatar as materialized ("
         "select avatar.avatarId as avatarId, avatarName.content as avatar_name "
         "from avatar "
-        "cross join textMap as avatarName on avatar.nameTextMapHash = avatarName.hash and avatarName.lang = ? "
+        f"cross join {_TEXT_SOURCE} as avatarName on avatar.nameTextMapHash = avatarName.hash and avatarName.lang = ? "
         f"where {speaker_like_sql}"
         ") "
     )
@@ -7764,7 +8174,7 @@ def _build_dialogue_by_talker_and_keyword_sql(
         "with matched_npc as materialized ("
         "select npc.npcId as npcId, npcName.content as npc_name "
         "from npc "
-        "cross join textMap as npcName on npc.textHash = npcName.hash and npcName.lang = ? "
+        f"cross join {_TEXT_SOURCE} as npcName on npc.textHash = npcName.hash and npcName.lang = ? "
         f"where {speaker_like_sql}"
         ")"
     )
@@ -7788,7 +8198,7 @@ def _build_dialogue_by_talker_and_keyword_sql(
         tm_sql += ") "
         from_sql = (
             "from matched_text tm "
-            "cross join dialogue d on d.textHash = tm.hash "
+            f"cross join {_DIALOGUE_SOURCE} d on d.textHash = tm.hash "
             "join matched_npc mn on mn.npcId = d.talkerId "
             "where d.talkerType = 'TALK_ROLE_NPC' "
             "and d.talkerId in (select npcId from matched_npc) "
@@ -7797,8 +8207,8 @@ def _build_dialogue_by_talker_and_keyword_sql(
         tm_sql = " "
         from_sql = (
             "from matched_npc mn "
-            "cross join dialogue d on d.talkerType = 'TALK_ROLE_NPC' and d.talkerId = mn.npcId "
-            "cross join textMap as tm on d.textHash = tm.hash and tm.lang = ? "
+            f"cross join {_DIALOGUE_SOURCE} d on d.talkerType = 'TALK_ROLE_NPC' and d.talkerId = mn.npcId "
+            f"cross join {_TEXT_SOURCE} as tm on d.textHash = tm.hash and tm.lang = ? "
             f"where {keyword_like_sql} "
         )
         params.extend([langCode, *keyword_like_params])
@@ -7843,8 +8253,8 @@ def selectDialogueByTalkerKeyword(
             f"{cte_sql}"
             "select dialogue.textHash, dialogue.talkerType, dialogue.talkerId, dialogue.dialogueId "
             "from matched_npc mn "
-            "cross join dialogue on dialogue.talkerType = 'TALK_ROLE_NPC' and dialogue.talkerId = mn.npcId "
-            "cross join textMap as dialogueText on dialogue.textHash = dialogueText.hash and dialogueText.lang=? "
+            f"cross join {_DIALOGUE_SOURCE} as dialogue on dialogue.talkerType = 'TALK_ROLE_NPC' and dialogue.talkerId = mn.npcId "
+            f"cross join {_TEXT_SOURCE} as dialogueText on dialogue.textHash = dialogueText.hash and dialogueText.lang=? "
             "where 1=1 "
         )
         params.append(langCode)
@@ -7861,7 +8271,7 @@ def selectDialogueByTalkerKeyword(
         if limit is not None:
             sql += " limit ?"
             params.append(limit)
-        cursor.execute(sql, params)
+        _execute_text_query(cursor, [langCode], sql, params)
         return cursor.fetchall()
 
 
@@ -7877,8 +8287,8 @@ def countDialogueByTalkerKeyword(
             f"{cte_sql}"
             "select count(*) "
             "from matched_npc mn "
-            "cross join dialogue on dialogue.talkerType = 'TALK_ROLE_NPC' and dialogue.talkerId = mn.npcId "
-            "cross join textMap as dialogueText on dialogue.textHash = dialogueText.hash and dialogueText.lang=? "
+            f"cross join {_DIALOGUE_SOURCE} as dialogue on dialogue.talkerType = 'TALK_ROLE_NPC' and dialogue.talkerId = mn.npcId "
+            f"cross join {_TEXT_SOURCE} as dialogueText on dialogue.textHash = dialogueText.hash and dialogueText.lang=? "
             "where 1=1 "
         )
         params.append(langCode)
@@ -7890,7 +8300,7 @@ def countDialogueByTalkerKeyword(
             updated_version,
             "textMap",
         )
-        cursor.execute(sql, params)
+        _execute_text_query(cursor, [langCode], sql, params)
         row = cursor.fetchone()
         return int(row[0]) if row else 0
 
@@ -7951,9 +8361,9 @@ def selectDialogueByTalkerAndKeywordWithCount(
                 limit=limit,
                 include_total=include_total,
             )
-            _execute_with_fallback(cursor, sql_fts, params_fts, sql_like, params_like)
+            _execute_fts_with_fallback(cursor, langCode, sql_fts, params_fts, sql_like, params_like)
         else:
-            cursor.execute(sql_like, params_like)
+            _execute_text_query(cursor, [langCode], sql_like, params_like)
         raw_rows = cursor.fetchall()
 
     if not include_total:
@@ -7976,8 +8386,8 @@ def selectDialogueByTalkerTypeAndKeyword(
         dialogue_length_sql = f"length({_build_normalized_match_expr('dialogueText.content', langCode)})"
         sql_like = (
             "select dialogue.textHash, dialogue.talkerType, dialogue.talkerId, dialogue.dialogueId "
-            "from dialogue "
-            "join textMap as dialogueText on dialogue.textHash = dialogueText.hash "
+            f"from {_DIALOGUE_SOURCE} as dialogue "
+            f"join {_TEXT_SOURCE} as dialogueText on dialogue.textHash = dialogueText.hash "
             "and dialogueText.lang = ? "
             "where dialogue.talkerType = ? "
             f"and {like_sql} "
@@ -8003,19 +8413,20 @@ def selectDialogueByTalkerTypeAndKeyword(
         fts_source = _resolve_textmap_fts_source(keyword, langCode, connection=cursor.connection)
         if fts_source is not None:
             fts_subquery, fts_match = fts_source
+            tm_like_sql, _ = _build_keyword_like_clause("tm.content", keyword, langCode)
             sql_fts = (
                 "with matched_text as materialized ("
-                "select dialogueText.hash as hash, dialogueText.content as content "
-                "from textMap as dialogueText "
-                f"where dialogueText.id in ({fts_subquery}) "
-                "and dialogueText.lang = ? "
-                f"and {like_sql} "
+                "select tm.hash as hash, tm.content as content "
+                "from textMap tm "
+                f"where tm.id in ({fts_subquery}) "
+                "and tm.lang = ? "
+                f"and {tm_like_sql} "
             )
             params_fts = [fts_match, langCode, *like_params]
             sql_fts = _append_version_filter_clause(
                 sql_fts,
                 params_fts,
-                "dialogueText",
+                "tm",
                 created_version,
                 updated_version,
                 "textMap",
@@ -8024,7 +8435,7 @@ def selectDialogueByTalkerTypeAndKeyword(
                 ") "
                 "select dialogue.textHash, dialogue.talkerType, dialogue.talkerId, dialogue.dialogueId "
                 "from matched_text as dialogueText "
-                "cross join dialogue on dialogue.textHash = dialogueText.hash "
+                f"cross join {_DIALOGUE_SOURCE} as dialogue on dialogue.textHash = dialogueText.hash "
                 "where dialogue.talkerType = ? "
                 f"order by {dialogue_sort_sql}, {dialogue_length_sql}, dialogue.dialogueId "
             )
@@ -8032,9 +8443,9 @@ def selectDialogueByTalkerTypeAndKeyword(
             if limit is not None:
                 sql_fts += " limit ?"
                 params_fts.append(limit)
-            _execute_with_fallback(cursor, sql_fts, params_fts, sql_like, params_like)
+            _execute_fts_with_fallback(cursor, langCode, sql_fts, params_fts, sql_like, params_like)
         else:
-            cursor.execute(sql_like, params_like)
+            _execute_text_query(cursor, [langCode], sql_like, params_like)
         return cursor.fetchall()
 
 
@@ -8054,7 +8465,7 @@ def selectFetterBySpeakerKeyword(
             "select fetters.voiceFileTextTextMapHash, fetters.avatarId "
             "from matched_avatar ma "
             "cross join fetters on fetters.avatarId = ma.avatarId "
-            "cross join textMap as voiceText on fetters.voiceFileTextTextMapHash = voiceText.hash "
+            f"cross join {_TEXT_SOURCE} as voiceText on fetters.voiceFileTextTextMapHash = voiceText.hash "
             "and voiceText.lang = ? "
             "where 1=1 "
         )
@@ -8072,7 +8483,7 @@ def selectFetterBySpeakerKeyword(
         if limit is not None:
             sql += " limit ?"
             params.append(limit)
-        cursor.execute(sql, params)
+        _execute_text_query(cursor, [langCode], sql, params)
         return cursor.fetchall()
 
 
@@ -8095,7 +8506,7 @@ def selectFetterBySpeakerAndKeyword(
             "select fetters.voiceFileTextTextMapHash, fetters.avatarId "
             "from matched_avatar ma "
             "cross join fetters on fetters.avatarId = ma.avatarId "
-            "cross join textMap as voiceText on fetters.voiceFileTextTextMapHash = voiceText.hash "
+            f"cross join {_TEXT_SOURCE} as voiceText on fetters.voiceFileTextTextMapHash = voiceText.hash "
             "and voiceText.lang = ? "
             f"where {keyword_like_sql} "
         )
@@ -8117,7 +8528,7 @@ def selectFetterBySpeakerAndKeyword(
         if limit is not None:
             sql += " limit ?"
             params.append(limit)
-        cursor.execute(sql, params)
+        _execute_text_query(cursor, [langCode], sql, params)
         return cursor.fetchall()
 
 
@@ -8137,7 +8548,7 @@ def selectAvatarStoryBySpeakerKeyword(
             "select entries.contextHash, entries.avatarId "
             "from matched_avatar ma "
             f"cross join ({_avatar_story_entries_subquery()}) as entries on entries.avatarId = ma.avatarId "
-            "cross join textMap as storyText on entries.contextHash = storyText.hash "
+            f"cross join {_TEXT_SOURCE} as storyText on entries.contextHash = storyText.hash "
             "and storyText.lang = ? "
             "where 1=1 "
         )
@@ -8155,7 +8566,7 @@ def selectAvatarStoryBySpeakerKeyword(
         if limit is not None:
             sql += " limit ?"
             params.append(limit)
-        cursor.execute(sql, params)
+        _execute_text_query(cursor, [langCode], sql, params)
         return cursor.fetchall()
 
 
@@ -8178,7 +8589,7 @@ def selectAvatarStoryBySpeakerAndKeyword(
             "select entries.contextHash, entries.avatarId "
             "from matched_avatar ma "
             f"cross join ({_avatar_story_entries_subquery()}) as entries on entries.avatarId = ma.avatarId "
-            "cross join textMap as storyText on entries.contextHash = storyText.hash "
+            f"cross join {_TEXT_SOURCE} as storyText on entries.contextHash = storyText.hash "
             "and storyText.lang = ? "
             f"where {keyword_like_sql} "
         )
@@ -8200,7 +8611,7 @@ def selectAvatarStoryBySpeakerAndKeyword(
         if limit is not None:
             sql += " limit ?"
             params.append(limit)
-        cursor.execute(sql, params)
+        _execute_text_query(cursor, [langCode], sql, params)
         return cursor.fetchall()
 
 
@@ -8213,7 +8624,7 @@ def selectDialogueByTalkerType(
     with closing(conn.cursor()) as cursor:
         sql = (
             "select textHash, talkerType, talkerId, dialogueId "
-            "from dialogue where talkerType=? "
+            f"from {_DIALOGUE_SOURCE} as dialogue where talkerType=? "
             " "
         )
         params = []
@@ -8224,12 +8635,13 @@ def selectDialogueByTalkerType(
             "dialogue.textHash",
             created_version,
             updated_version,
+            text_source=_DIALOGUE_VERSION_SOURCE,
         )
         sql += "order by dialogueId"
         if limit is not None:
             sql += " limit ?"
             params.append(int(limit))
-        cursor.execute(sql, params)
+        _execute_text_query(cursor, [], sql, params)
         return cursor.fetchall()
 
 
@@ -8265,9 +8677,9 @@ def countDialogueByTalkerAndKeyword(
                 fts_subquery=fts_subquery,
                 is_count=True,
             )
-            _execute_with_fallback(cursor, sql_fts, params_fts, sql_like, params_like)
+            _execute_fts_with_fallback(cursor, langCode, sql_fts, params_fts, sql_like, params_like)
         else:
-            cursor.execute(sql_like, params_like)
+            _execute_text_query(cursor, [langCode], sql_like, params_like)
         row = cursor.fetchone()
         return int(row[0]) if row else 0
 
@@ -8283,8 +8695,8 @@ def countDialogueByTalkerTypeAndKeyword(
         like_sql, like_params = _build_keyword_like_clause("dialogueText.content", keyword, langCode)
         sql_like = (
             "select count(*) "
-            "from dialogue "
-            "join textMap as dialogueText on dialogue.textHash = dialogueText.hash "
+            f"from {_DIALOGUE_SOURCE} as dialogue "
+            f"join {_TEXT_SOURCE} as dialogueText on dialogue.textHash = dialogueText.hash "
             "and dialogueText.lang = ? "
             "where dialogue.talkerType = ? "
             f"and {like_sql}"
@@ -8301,19 +8713,20 @@ def countDialogueByTalkerTypeAndKeyword(
         fts_source = _resolve_textmap_fts_source(keyword, langCode, connection=cursor.connection)
         if fts_source is not None:
             fts_subquery, fts_match = fts_source
+            tm_like_sql, _ = _build_keyword_like_clause("tm.content", keyword, langCode)
             sql_fts = (
                 "with matched_text as materialized ("
-                "select dialogueText.hash as hash "
-                "from textMap as dialogueText "
-                f"where dialogueText.id in ({fts_subquery}) "
-                "and dialogueText.lang = ? "
-                f"and {like_sql} "
+                "select tm.hash as hash "
+                "from textMap tm "
+                f"where tm.id in ({fts_subquery}) "
+                "and tm.lang = ? "
+                f"and {tm_like_sql} "
             )
             params_fts = [fts_match, langCode, *like_params]
             sql_fts = _append_version_filter_clause(
                 sql_fts,
                 params_fts,
-                "dialogueText",
+                "tm",
                 created_version,
                 updated_version,
                 "textMap",
@@ -8321,13 +8734,13 @@ def countDialogueByTalkerTypeAndKeyword(
             sql_fts += (
                 ") "
                 "select count(*) from matched_text mt "
-                "cross join dialogue on dialogue.textHash = mt.hash "
+                f"cross join {_DIALOGUE_SOURCE} as dialogue on dialogue.textHash = mt.hash "
                 "where dialogue.talkerType = ?"
             )
             params_fts.append(talkerType)
-            _execute_with_fallback(cursor, sql_fts, params_fts, sql_like, params_like)
+            _execute_fts_with_fallback(cursor, langCode, sql_fts, params_fts, sql_like, params_like)
         else:
-            cursor.execute(sql_like, params_like)
+            _execute_text_query(cursor, [langCode], sql_like, params_like)
         row = cursor.fetchone()
         return int(row[0]) if row else 0
 
@@ -8345,7 +8758,7 @@ def countFetterBySpeakerKeyword(
             "select count(*) "
             "from matched_avatar ma "
             "cross join fetters on fetters.avatarId = ma.avatarId "
-            "cross join textMap as voiceText on fetters.voiceFileTextTextMapHash = voiceText.hash "
+            f"cross join {_TEXT_SOURCE} as voiceText on fetters.voiceFileTextTextMapHash = voiceText.hash "
             "and voiceText.lang = ? "
             "where 1=1 "
         )
@@ -8358,7 +8771,7 @@ def countFetterBySpeakerKeyword(
             updated_version,
             "textMap",
         )
-        cursor.execute(sql, params)
+        _execute_text_query(cursor, [langCode], sql, params)
         row = cursor.fetchone()
         return int(row[0]) if row else 0
 
@@ -8378,7 +8791,7 @@ def countFetterBySpeakerAndKeyword(
             "select count(*) "
             "from matched_avatar ma "
             "cross join fetters on fetters.avatarId = ma.avatarId "
-            "cross join textMap as voiceText on fetters.voiceFileTextTextMapHash = voiceText.hash "
+            f"cross join {_TEXT_SOURCE} as voiceText on fetters.voiceFileTextTextMapHash = voiceText.hash "
             "and voiceText.lang = ? "
             f"where {keyword_like_sql} "
         )
@@ -8391,7 +8804,7 @@ def countFetterBySpeakerAndKeyword(
             updated_version,
             "textMap",
         )
-        cursor.execute(sql, params)
+        _execute_text_query(cursor, [langCode], sql, params)
         row = cursor.fetchone()
         return int(row[0]) if row else 0
 
@@ -8409,7 +8822,7 @@ def countAvatarStoryBySpeakerKeyword(
             "select count(*) "
             "from matched_avatar ma "
             f"cross join ({_avatar_story_entries_subquery()}) as entries on entries.avatarId = ma.avatarId "
-            "cross join textMap as storyText on entries.contextHash = storyText.hash "
+            f"cross join {_TEXT_SOURCE} as storyText on entries.contextHash = storyText.hash "
             "and storyText.lang = ? "
             "where 1=1 "
         )
@@ -8422,7 +8835,7 @@ def countAvatarStoryBySpeakerKeyword(
             updated_version,
             "textMap",
         )
-        cursor.execute(sql, params)
+        _execute_text_query(cursor, [langCode], sql, params)
         row = cursor.fetchone()
         return int(row[0]) if row else 0
 
@@ -8442,7 +8855,7 @@ def countAvatarStoryBySpeakerAndKeyword(
             "select count(*) "
             "from matched_avatar ma "
             f"cross join ({_avatar_story_entries_subquery()}) as entries on entries.avatarId = ma.avatarId "
-            "cross join textMap as storyText on entries.contextHash = storyText.hash "
+            f"cross join {_TEXT_SOURCE} as storyText on entries.contextHash = storyText.hash "
             "and storyText.lang = ? "
             f"where {keyword_like_sql} "
         )
@@ -8455,7 +8868,7 @@ def countAvatarStoryBySpeakerAndKeyword(
             updated_version,
             "textMap",
         )
-        cursor.execute(sql, params)
+        _execute_text_query(cursor, [langCode], sql, params)
         row = cursor.fetchone()
         return int(row[0]) if row else 0
 
@@ -8466,7 +8879,7 @@ def countDialogueByTalkerType(
     updated_version: str | None = None,
 ) -> int:
     with closing(conn.cursor()) as cursor:
-        sql = "select count(*) from dialogue where talkerType=? "
+        sql = f"select count(*) from {_DIALOGUE_SOURCE} as dialogue where talkerType=? "
         params = [talkerType]
         sql = _append_textmap_exists_version_filter(
             sql,
@@ -8474,8 +8887,9 @@ def countDialogueByTalkerType(
             "dialogue.textHash",
             created_version,
             updated_version,
+            text_source=_DIALOGUE_VERSION_SOURCE,
         )
-        cursor.execute(sql, params)
+        _execute_text_query(cursor, [], sql, params)
         row = cursor.fetchone()
         return int(row[0]) if row else 0
 

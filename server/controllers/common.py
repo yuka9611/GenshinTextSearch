@@ -4018,12 +4018,20 @@ def searchNameEntries(
                 updated_version=updated_version_filter,
                 category=readable_category_filter,
             )
+            content_titles = (
+                databaseHelper.getReadableTitlesBatch(
+                    [row[2] for row in readableContentMatches], langCode
+                )
+                if readableContentMatches
+                else {}
+            )
             for fileName, content, titleTextMapHash, readableId, created_raw, updated_raw in readableContentMatches:
                 upsert_readable_entry(
                     fileName,
                     readableId,
                     titleTextMapHash,
-                    None,
+                    # Without a title here, the entry looks it up by itself.
+                    _normalize_text_map_content(content_titles.get(titleTextMapHash), langCode),
                     created_raw,
                     updated_raw,
                     build_preview(content),

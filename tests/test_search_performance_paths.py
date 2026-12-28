@@ -681,6 +681,21 @@ def test_wsgi_warmup_respects_disable_env_and_runs_safely(monkeypatch):
     wsgi._warmup_runtime()
     assert called == ["db", "ver"]
 
+    # Refresh failures must not end the worker; an interval of 0 disables it.
+    monkeypatch.setattr(databaseHelper, "refresh_search_page_cache", lambda: called.append("warm") or 1 / 0)
+
+    def stop_after_second_sleep(_seconds):
+        if called.count("warm") >= 2:
+            raise SystemExit
+
+    monkeypatch.setattr(wsgi.time, "sleep", stop_after_second_sleep)
+    with pytest.raises(SystemExit):
+        wsgi._run_warmup_worker()
+    assert called.count("warm") == 2
+    monkeypatch.setenv("GTS_CACHE_REFRESH_SECONDS", "0")
+    wsgi._run_warmup_worker()
+    assert called.count("warm") == 2
+
 
 def test_short_literal_fts_accelerates_two_char_and_multi_term_with_like_parity(tmp_path, monkeypatch):
     from dbBuild.build_short_literal_fts import build as build_short_fts
@@ -1293,3 +1308,637 @@ def test_catalog_deferred_version_hydration_parity(monkeypatch):
     full_rows = conn.execute(full_sql, base_params).fetchall()
     assert deferred_rows == full_rows
     conn.close()
+
+
+def test_fts_and_label_queries_read_compact_sidecar_with_parity(tmp_path, monkeypatch):
+    from dbBuild.build_compact_text_cache import build as build_compact_text
+    from dbBuild.build_short_literal_fts import build as build_short_fts
+    import compact_text_cache
+    import short_literal_cache
+
+    compact_text_cache._clear_meta_cache()
+    short_literal_cache._clear_meta_cache()
+    db_file = tmp_path / "data.db"
+    setup_conn = sqlite3.connect(db_file)
+    _create_full_schema(setup_conn)
+    _seed_sample_data(setup_conn)
+    setup_conn.executemany(
+        "INSERT INTO textMap(hash, content, lang, created_version_id, updated_version_id) VALUES (?, ?, 1, 1, 1)",
+        [(8001, "旅行札记"), (8002, "旅行的描述"), (8003, "旅行章节"), (8004, "第一幕")],
+    )
+    setup_conn.execute("INSERT INTO chapter VALUES (81, 8003, 8004)")
+    setup_conn.execute(
+        "INSERT INTO quest(questId, titleTextMapHash, descTextMapHash, chapterId, created_version_id) "
+        "VALUES (8100, 8001, 8002, 81, 1)"
+    )
+    setup_conn.execute("INSERT INTO textMap_fts(textMap_fts) VALUES ('rebuild')")
+    setup_conn.commit()
+    setup_conn.close()
+    build_short_fts(db_file, tmp_path / "short_literal_fts.db")
+    sidecar = tmp_path / "compact_text_cache.db"
+    assert build_compact_text(db_file, sidecar)["labels"] >= 4
+
+    fts_queries = [
+        lambda h: h.selectTextMapFromKeywordPagedWithCount("旅行", 1, 20, 0),
+        lambda h: h.countTextMapFromKeyword("旅行", 1),
+        lambda h: h.selectDialogueByTalkerAndKeywordWithCount("凯瑟琳", "旅行", 1, limit=20),
+    ]
+    label_queries = [
+        lambda h: h.selectQuestByTitleKeyword("旅行", 1),
+        lambda h: h.selectQuestByIdContains("81", 1),
+        lambda h: h.selectQuestByChapterKeyword("旅行", 1),
+        lambda h: h.selectQuestByContentKeyword("旅行", 1),
+        lambda h: h.getQuestChapterNamesBatch([8100], 1),
+    ]
+
+    def run_all():
+        compact_text_cache._clear_meta_cache()
+        connection = sqlite3.connect(db_file)
+        try:
+            helper, _common = _bind_helper_to_connection(monkeypatch, connection)
+            results, statements = [], []
+            for query in fts_queries + label_queries:
+                log: list[str] = []
+                connection.set_trace_callback(log.append)
+                results.append(query(helper))
+                connection.set_trace_callback(None)
+                statements.append("\n".join(log))
+            return results, statements
+        finally:
+            connection.close()
+
+    try:
+        connection = sqlite3.connect(db_file)
+        helper, _common = _bind_helper_to_connection(monkeypatch, connection)
+        helper.refresh_search_page_cache()
+        assert connection.total_changes == 0
+        connection.close()
+
+        expected, statements = run_all()
+        assert all(expected)
+        assert all("from genshin_compact.compact_text tm" in sql for sql in statements[: len(fts_queries)])
+        assert all("genshin_compact.label_text" in sql for sql in statements[len(fts_queries):])
+
+        # A sidecar built before label_text existed keeps working without it.
+        old_sidecar = sqlite3.connect(sidecar)
+        old_sidecar.execute("DROP TABLE label_text")
+        old_sidecar.commit()
+        old_sidecar.close()
+        results, statements = run_all()
+        assert results == expected
+        assert not any("label_text" in sql.replace("name='label_text'", "") for sql in statements)
+
+        # Without any compact sidecar, the same queries read textMap.
+        sidecar.unlink()
+        results, statements = run_all()
+        assert results == expected
+        assert not any("genshin_compact." in sql for sql in statements)
+    finally:
+        compact_text_cache._clear_meta_cache()
+        short_literal_cache._clear_meta_cache()
+
+
+def test_npc_search_reads_precomputed_names_and_versions_with_parity(tmp_path, monkeypatch):
+    from dbBuild.build_compact_text_cache import build as build_compact_text
+    import compact_text_cache
+
+    compact_text_cache._clear_meta_cache()
+    db_file = tmp_path / "data.db"
+    setup_conn = sqlite3.connect(db_file)
+    _create_full_schema(setup_conn)
+    _seed_sample_data(setup_conn)
+    versions = [row[0] for row in setup_conn.execute("SELECT id FROM version_dim ORDER BY version_sort_key")]
+    old_version, new_version = versions[0], versions[-1]
+    assert old_version != new_version
+    setup_conn.executemany(
+        "INSERT INTO textMap(hash, content, lang, created_version_id, updated_version_id) VALUES (?, ?, ?, ?, ?)",
+        [
+            (8501, "测试商人", 1, old_version, old_version),
+            (8501, "Test Merchant", 4, old_version, old_version),
+            (8502, "测试商人", 1, old_version, old_version),
+            (8503, "测试哑巴", 1, old_version, old_version),
+            (8511, "旧台词", 1, old_version, old_version),
+            (8512, "新台词", 1, old_version, new_version),
+            (8511, "Old line", 4, old_version, old_version),
+            (8513, "无版本台词", 1, None, None),
+        ],
+    )
+    setup_conn.executemany(
+        "INSERT INTO npc(npcId, textHash, created_version_id) VALUES (?, ?, ?)",
+        [(8601, 8501, old_version), (8602, 8502, new_version), (8603, 8503, old_version)],
+    )
+    setup_conn.executemany(
+        "INSERT INTO dialogue(dialogueId, talkerType, talkerId, talkId, textHash) VALUES (?, 'TALK_ROLE_NPC', ?, ?, ?)",
+        [(8701, 8601, 8801, 8511), (8702, 8601, 8801, 8512), (8703, 8602, 8802, 8513)],
+    )
+    setup_conn.commit()
+    setup_conn.close()
+    sidecar = tmp_path / "compact_text_cache.db"
+    assert build_compact_text(db_file, sidecar)["npcs"] >= 3
+
+    def run_all():
+        compact_text_cache._clear_meta_cache()
+        connection = sqlite3.connect(db_file)
+        try:
+            helper, _common = _bind_helper_to_connection(monkeypatch, connection)
+            log: list[str] = []
+            connection.set_trace_callback(log.append)
+            results = []
+            for source_lang in (1, 4, 2):
+                monkeypatch.setattr(helper.config, "getSourceLanguage", lambda value=source_lang: value)
+                for keyword, lang in (("测试", 1), ("merchant", 4), ("凯瑟琳", 1), ("测试", 2)):
+                    results.append(helper.selectNpcDialogueSearchEntries(keyword, lang))
+                for version in ("1.0", "4.0"):
+                    results.append(helper.selectNpcDialogueSearchEntries("", 1, created_version=version))
+                    results.append(helper.selectNpcDialogueSearchEntries("", 1, updated_version=version))
+            return results, "\n".join(log)
+        finally:
+            connection.close()
+
+    try:
+        results, statements = run_all()
+        # Same-named NPCs merge; an NPC without dialogue stays hidden.
+        assert [row[:2] for row in results[0]] == [("测试商人", "8601,8602")]
+        assert results[0][0][3] is not None
+        assert "genshin_compact.npc_text" in statements
+
+        # A sidecar without npc_text, then no sidecar at all, must return the same rows.
+        old_sidecar = sqlite3.connect(sidecar)
+        old_sidecar.execute("DROP TABLE npc_text")
+        old_sidecar.commit()
+        old_sidecar.close()
+        fallback, statements = run_all()
+        assert fallback == results
+        assert "genshin_compact.npc_text" not in statements
+        sidecar.unlink()
+        assert run_all()[0] == results
+    finally:
+        compact_text_cache._clear_meta_cache()
+
+
+def test_npc_dialogue_groups_read_precomputed_versions_with_parity(tmp_path, monkeypatch):
+    from dbBuild.build_compact_text_cache import build as build_compact_text
+    import compact_text_cache
+
+    compact_text_cache._clear_meta_cache()
+    db_file = tmp_path / "data.db"
+    setup_conn = sqlite3.connect(db_file)
+    _create_full_schema(setup_conn)
+    _seed_sample_data(setup_conn)
+    versions = [row[0] for row in setup_conn.execute("SELECT id FROM version_dim ORDER BY version_sort_key")]
+    old_version, new_version = versions[0], versions[-1]
+    assert old_version != new_version
+    setup_conn.executemany(
+        "INSERT INTO textMap(hash, content, lang, created_version_id, updated_version_id) VALUES (?, ?, ?, ?, ?)",
+        [
+            (9511, "旧台词", 1, old_version, old_version),
+            (9512, "新台词", 1, new_version, new_version),
+            (9513, "无版本台词", 1, None, None),
+            (9511, "Old line", 4, new_version, new_version),
+        ],
+    )
+    npc, other, player = ("TALK_ROLE_NPC", 9601), ("TALK_ROLE_NPC", 9602), ("TALK_ROLE_PLAYER", None)
+    setup_conn.executemany(
+        "INSERT INTO dialogue(dialogueId, talkerType, talkerId, talkId, textHash, coopQuestId) VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (9701, *npc, 9801, 9512, None),  # newest group, lowest dialogue ID
+            (9702, *npc, 9802, 9512, None),  # another speaker's line makes this group old
+            (9703, *player, 9802, 9511, None),
+            (9704, *other, 9803, 9512, None),  # shared by both NPCs
+            (9705, *npc, 9803, 9511, None),
+            (9706, *npc, 0, 9511, None),  # talkId 0: one group per line
+            (9707, *npc, 0, 9512, None),
+            (9708, *npc, 9804, 9511, None),  # quest dialogue, hidden
+            (9709, *npc, 9804, 9511, 77),  # same talk in a co-op quest, visible
+            (9710, *npc, 9805, 9513, None),  # no version: sorts last
+        ],
+    )
+    setup_conn.execute("INSERT INTO questTalk(questId, talkId, coopQuestId) VALUES (9901, 9804, 0)")
+    setup_conn.commit()
+    setup_conn.close()
+    sidecar = tmp_path / "compact_text_cache.db"
+    build_compact_text(db_file, sidecar)
+
+    def run_all():
+        compact_text_cache._clear_meta_cache()
+        connection = sqlite3.connect(db_file)
+        try:
+            helper, _common = _bind_helper_to_connection(monkeypatch, connection)
+            log: list[str] = []
+            connection.set_trace_callback(log.append)
+            results = []
+            for source_lang in (1, 4, 2):
+                monkeypatch.setattr(helper.config, "getSourceLanguage", lambda value=source_lang: value)
+                for npc_ids in ([9601], [9601, 9602], [123456]):
+                    page = helper.selectNpcNonTaskDialogueGroupPageForNpcIds(npc_ids, 20)
+                    results.append(page)
+                    results.append(helper.selectNpcNonTaskDialogueGroupPageForNpcIds(npc_ids, 2, 1))
+                    results.append(helper.countNpcNonTaskDialogueGroupsForNpcIds(npc_ids))
+                    results.append([helper.getDialogueGroupVersionInfo(*row[:3]) for row in page])
+                    for created in (None, "1.0", "4.0"):
+                        for updated in (None, "1.0", "4.0"):
+                            results.append(
+                                helper.selectNpcNonTaskDialogueGroupSummariesForNpcIds(npc_ids, created, updated)
+                            )
+                results.append(helper.selectNpcNonTaskDialogueGroupPage(9601, 20))
+                results.append(helper.countNpcNonTaskDialogueGroups(9601))
+                results.append(helper.getDialogueGroupVersionInfo(9804, None))  # not stored
+            return results, "\n".join(log)
+        finally:
+            connection.close()
+
+    try:
+        results, statements = run_all()
+        # Oldest group first; the group without versions comes last.
+        assert [row[:4] for row in results[0]] == [
+            (9802, None, None, 9702),
+            (9803, None, None, 9705),
+            (0, None, 9706, 9706),
+            (9804, 77, None, 9709),
+            (9801, None, None, 9701),
+            (0, None, 9707, 9707),
+            (9805, None, None, 9710),
+        ]
+        assert [row[4] for row in results[0]] == [2, 2, 1, 1, 1, 1, 1]
+        assert results[2] == 7
+        assert "genshin_compact.npc_dialogue_group" in statements
+        assert "genshin_compact.dialogue_group_version" in statements
+
+        # A sidecar without the tables, then no sidecar at all, must return the same rows.
+        old_sidecar = sqlite3.connect(sidecar)
+        old_sidecar.execute("DROP TABLE dialogue_group_version")
+        old_sidecar.commit()
+        old_sidecar.close()
+        fallback, statements = run_all()
+        assert fallback == results
+        assert "genshin_compact.npc_dialogue_group" not in statements
+        sidecar.unlink()
+        assert run_all()[0] == results
+    finally:
+        compact_text_cache._clear_meta_cache()
+
+
+def test_quest_content_search_reads_dialogue_quest_table_with_parity(tmp_path, monkeypatch):
+    from dbBuild.build_compact_text_cache import build as build_compact_text
+    import compact_text_cache
+
+    compact_text_cache._clear_meta_cache()
+    db_file = tmp_path / "data.db"
+    setup_conn = sqlite3.connect(db_file)
+    _create_full_schema(setup_conn)
+    _seed_sample_data(setup_conn)
+    setup_conn.execute(
+        "CREATE TABLE IF NOT EXISTS talk_dialogue_content (talkId INTEGER NOT NULL, "
+        "coopQuestId INTEGER NOT NULL DEFAULT 0, dialogueId INTEGER NOT NULL, textHash INTEGER NOT NULL, "
+        "talkerId INTEGER, talkerType TEXT, PRIMARY KEY (talkId, coopQuestId, dialogueId, textHash))"
+    )
+    setup_conn.executemany(
+        "INSERT INTO textMap(hash, content, lang) VALUES (?, ?, ?)",
+        [
+            (9611, "星螺在海边", 1),
+            (9612, "一枚星螺", 1),
+            (9613, "没有任务的星螺", 1),
+            (9621, "第一个任务", 1),
+            (9622, "第二个任务", 1),
+            (9631, "星螺之书", 1),
+        ],
+    )
+    setup_conn.executemany(
+        "INSERT INTO quest(questId, titleTextMapHash) VALUES (?, ?)", [(9641, 9621), (9642, 9622)]
+    )
+    setup_conn.executemany(
+        "INSERT INTO talk_dialogue_content(talkId, coopQuestId, dialogueId, textHash) VALUES (?, ?, ?, ?)",
+        [
+            (9651, 0, 9661, 9611),
+            (9651, 0, 9662, 9612),  # two hits in one quest
+            (9652, 7, 9663, 9612),  # same line in another quest's co-op talk
+            (9653, 0, 9664, 9613),
+        ],
+    )
+    setup_conn.execute(
+        "INSERT INTO dialogue(dialogueId, talkId, textHash, coopQuestId) "
+        "SELECT dialogueId, talkId, textHash, nullif(coopQuestId, 0) FROM talk_dialogue_content WHERE dialogueId >= 9661"
+    )
+    setup_conn.executemany(
+        "INSERT INTO questTalk(questId, talkId, coopQuestId) VALUES (?, ?, ?)",
+        [(9641, 9651, 0), (9642, 9652, 7), (9642, 9651, 5)],
+    )
+    setup_conn.execute(
+        "INSERT INTO readable(fileName, lang, content, titleTextMapHash) VALUES ('Book9631', 'CHS', '正文', 9631)"
+    )
+    versions = [row[0] for row in setup_conn.execute("SELECT id FROM version_dim ORDER BY version_sort_key")]
+    setup_conn.execute("UPDATE quest SET created_version_id = ? WHERE questId IN (9641, 9642)", (versions[0],))
+    setup_conn.executemany(
+        "INSERT INTO quest_version(questId, lang, updated_version_id) VALUES (?, 1, ?)",
+        [(9641, versions[-1]), (9642, versions[0])],
+    )
+    setup_conn.execute("INSERT INTO textMap_fts(textMap_fts) VALUES ('rebuild')")
+    setup_conn.commit()
+    setup_conn.close()
+    sidecar = tmp_path / "compact_text_cache.db"
+    assert build_compact_text(db_file, sidecar)["dialogue_quests"] >= 3
+
+    def run_all():
+        compact_text_cache._clear_meta_cache()
+        connection = sqlite3.connect(db_file)
+        try:
+            helper, _common = _bind_helper_to_connection(monkeypatch, connection)
+            log: list[str] = []
+            connection.set_trace_callback(log.append)
+            results = [helper.selectQuestByContentKeyword(word, 1) for word in ("星螺", "螺", "星 螺", "不存在")]
+            results.append(helper.selectQuestByTitleKeyword("个任务", 1, updated_version="4.0"))
+            results.append(helper.getReadableTitlesBatch([9631, 9631, None, 1], 1))
+            return results, "\n".join(log)
+        finally:
+            connection.close()
+
+    try:
+        results, statements = run_all()
+        assert [(row[0], row[2], row[3]) for row in results[0]] == [
+            (9641, "第一个任务", "一枚星螺"),
+            (9642, "第二个任务", "一枚星螺"),
+        ]
+        assert [row[0] for row in results[-2]] == [9641]
+        assert results[-1] == {9631: "星螺之书"}
+        assert "genshin_compact.dialogue_quest" in statements
+
+        # A sidecar without the table, then no sidecar at all, must return the same rows.
+        old_sidecar = sqlite3.connect(sidecar)
+        old_sidecar.execute("DROP TABLE dialogue_quest")
+        old_sidecar.commit()
+        old_sidecar.close()
+        fallback, statements = run_all()
+        assert fallback == results
+        assert "genshin_compact.dialogue_quest" not in statements
+        sidecar.unlink()
+        assert run_all()[0] == results
+    finally:
+        compact_text_cache._clear_meta_cache()
+
+
+def test_keyword_result_details_read_compact_sidecar_with_parity(tmp_path, monkeypatch):
+    from dbBuild.build_compact_text_cache import build as build_compact_text
+    import compact_text_cache
+
+    compact_text_cache._clear_meta_cache()
+    db_file = tmp_path / "data.db"
+    setup_conn = sqlite3.connect(db_file)
+    _create_full_schema(setup_conn)
+    _seed_sample_data(setup_conn)
+    setup_conn.executemany(
+        "INSERT INTO textMap(hash, content, lang, created_version_id, updated_version_id) VALUES (?, ?, ?, ?, ?)",
+        [
+            (9701, "旅行的第一句", 1, 1, 2),
+            (9701, "First travel line", 4, 1, 1),
+            (9701, "Première ligne", 5, 2, 2),
+            (9702, "旅行的第二句", 1, 2, 2),
+            (9703, "", 1, 1, 1),
+        ],
+    )
+    setup_conn.executemany(
+        "INSERT INTO dialogue(dialogueId, talkerType, talkerId, talkId, textHash, coopQuestId) VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (9711, "TALK_ROLE_NPC", 1001, 500, 9701, None),
+            (9712, "TALK_ROLE_NPC", 1001, 501, 9701, 70001),  # same text again, with a voice
+            (9713, None, "", 502, 9702, 70001),
+        ],
+    )
+    setup_conn.executemany(
+        "INSERT INTO voice(dialogueId, voicePath) VALUES (?, ?)",
+        [(9712, "VO_b.wem"), (9712, "VO_a.wem")],
+    )
+    setup_conn.execute("INSERT INTO textMap_fts(textMap_fts) VALUES ('rebuild')")
+    setup_conn.commit()
+    # The main database always has this index, which decides the voice path order.
+    setup_conn.execute("CREATE UNIQUE INDEX voice_dialogueId_voicePath_uindex ON voice(dialogueId, voicePath)")
+    setup_conn.execute("DROP INDEX voice_dialogueId_index")
+    setup_conn.commit()
+    setup_conn.close()
+    sidecar = tmp_path / "compact_text_cache.db"
+    assert build_compact_text(db_file, sidecar)["dialogue_lines"] == 5
+    hashes = [100, 101, 102, 103, 105, 2002, 3001, 3002, 5001, 9701, 9702, 9703, 123456]
+
+    def run_all():
+        compact_text_cache._clear_meta_cache()
+        connection = sqlite3.connect(db_file)
+        try:
+            helper, common = _bind_helper_to_connection(monkeypatch, connection)
+            monkeypatch.setattr(helper, "_RAW_CHARACTER_NAME_CACHE", {})
+            log: list[str] = []
+            connection.set_trace_callback(log.append)
+            texts = helper.selectTextMapFromTextHashesBatch(hashes, [1, 4, 5])
+            results = [
+                {key: sorted(value) for key, value in texts.items()},
+                [sorted(helper.selectTextMapFromTextHash(value, [1, 4])) for value in hashes],
+                [helper.getTextMapContent(value, lang) for value in hashes for lang in (1, 4, 5)],
+                [helper.getTextMapVersionInfo(value, 1) for value in hashes],
+                helper.getTextMapVersionInfoBatch(hashes, 1),
+                helper.selectTextHashesWithKnownPrimarySource(hashes),
+                helper.selectVoicePathsFromTextHashesBatch(hashes),
+                [helper.getTalkInfo(value) for value in hashes],
+                [helper.getSourceFromFetter(value, 1) for value in hashes],
+                [helper.getTalkerName("TALK_ROLE_NPC", 1001, lang) for lang in (1, 4, 5)],
+                helper.getQuestName(700, 1),
+                common.getTranslateObj("旅行", 1, None, 1, 50),
+            ]
+            return results, "\n".join(log)
+        finally:
+            connection.close()
+
+    try:
+        results, statements = run_all()
+        assert results[0][9701] == [("First travel line", 4), ("Première ligne", 5), ("旅行的第一句", 1)]
+        assert results[5] == {100, 101, 102, 105, 2002, 3001, 3002, 5001, 9701, 9702}
+        assert results[6][9701] == ["VO_a.wem"]
+        assert results[7][hashes.index(9701)] == (500, "TALK_ROLE_NPC", 1001, None)
+        assert results[7][hashes.index(9702)] == (502, None, "", 70001)
+        assert "genshin_compact.dialogue_line" in statements
+        assert "FROM dialogue WHERE textHash IN" in statements  # only for the unknown hash
+
+        # Statistics keep SQLite from scanning a whole language for a list of hashes.
+        plan_conn = sqlite3.connect(sidecar)
+        analyzed = {row[0] for row in plan_conn.execute("SELECT idx FROM sqlite_stat1 WHERE tbl='compact_text'")}
+        assert compact_text_cache.TEXT_HASH_INDEX in analyzed
+        # Sidecars built by older code have neither the index nor the table.
+        plan_conn.execute(f"DROP INDEX {compact_text_cache.TEXT_HASH_INDEX}")
+        plan_conn.execute("DROP TABLE dialogue_line")
+        plan_conn.commit()
+        plan_conn.close()
+        fallback, statements = run_all()
+        assert fallback == results
+        assert "genshin_compact.dialogue_line" not in statements
+        sidecar.unlink()
+        assert run_all()[0] == results
+
+        # Missing text is stored as '', so a source with NULL text keeps reading textMap.
+        setup_conn = sqlite3.connect(db_file)
+        setup_conn.execute("INSERT INTO textMap(hash, content, lang) VALUES (9704, NULL, 1)")
+        setup_conn.commit()
+        setup_conn.close()
+        build_compact_text(db_file, sidecar)
+        hashes.append(9704)
+        with_null, statements = run_all()
+        assert with_null[0][9704] == [(None, 1)]
+        assert "from /*text*/textMap" in statements
+    finally:
+        compact_text_cache._clear_meta_cache()
+
+
+def test_refresh_reads_the_small_lookup_tables(monkeypatch):
+    connection = sqlite3.connect(":memory:")
+    try:
+        _create_full_schema(connection)
+        _seed_sample_data(connection)
+        helper, _common = _bind_helper_to_connection(monkeypatch, connection)
+        monkeypatch.setattr(
+            helper, "_SEARCH_LOOKUP_TREES",
+            (("missing_table", None), ("npc", "missing_index"), *helper._SEARCH_LOOKUP_TREES),
+        )
+        log: list[str] = []
+        connection.set_trace_callback(log.append)
+        helper.refresh_search_page_cache()
+        read = [sql for sql in log if sql.startswith("select count(*) from")]
+        # A table or index that does not exist is skipped without stopping the rest.
+        assert any("from quest_hash_map indexed by quest_hash_map_hash_index" in sql for sql in read)
+        assert any("from questTalk not indexed" in sql for sql in read)
+    finally:
+        connection.close()
+
+
+def test_filtered_searches_read_compact_sidecar_with_parity(tmp_path, monkeypatch):
+    from dbBuild.build_compact_text_cache import build as build_compact_text
+    import compact_text_cache
+
+    compact_text_cache._clear_meta_cache()
+    db_file = tmp_path / "data.db"
+    setup_conn = sqlite3.connect(db_file)
+    _create_full_schema(setup_conn)
+    _seed_sample_data(setup_conn)
+    setup_conn.executemany(
+        "INSERT INTO textMap(hash, content, lang, created_version_id, updated_version_id) VALUES (?, ?, ?, ?, ?)",
+        [
+            (9801, "主角说的旅行", 1, 1, 1),
+            (9801, "Changed later in a language the sidecar does not hold", 5, 1, 2),
+            (9802, "主角的第二句旅行", 1, 1, 1),
+            (9803, "主角的新旅行", 1, 2, 2),
+            (9804, "旅行物品说明", 1, 1, 2),
+            (9805, "派蒙的旅行故事", 1, 1, 2),
+            (9806, "没有版本的旅行", 1, None, None),
+            (9807, "旅行者", 1, 1, 1),
+        ],
+    )
+    setup_conn.executemany(
+        "INSERT INTO dialogue(dialogueId, talkerType, talkerId, talkId, textHash, coopQuestId) VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (9811, "TALK_ROLE_PLAYER", None, 500, 9801, None),
+            (9812, "TALK_ROLE_PLAYER", 0, 0, 9802, 0),
+            (9813, "TALK_ROLE_PLAYER", "", 0, 9803, None),
+            (9814, "TALK_ROLE_PLAYER", 0, 0, 9806, 0),
+            (9815, "TALK_ROLE_NPC", 1001, 500, 9803, 7),  # the same text said by an NPC
+        ],
+    )
+    setup_conn.execute(
+        "INSERT INTO text_source_entity(entity_id, source_type_code, title_hash, text_hash, sub_category) "
+        "VALUES (89, 1, 3001, 9804, 1)"
+    )
+    setup_conn.execute(
+        "INSERT INTO fetterStory(fetterId, avatarId, storyTitleTextMapHash, storyContextTextMapHash) "
+        "VALUES (5, 10000005, 3001, 9805)"
+    )
+    setup_conn.execute("INSERT INTO manualTextMap(textMapId, textHash) VALUES ('PLAYER_NAME', 9807)")
+    setup_conn.execute("INSERT INTO textMap_fts(textMap_fts) VALUES ('rebuild')")
+    setup_conn.commit()
+    setup_conn.close()
+    sidecar = tmp_path / "compact_text_cache.db"
+    counts = build_compact_text(db_file, sidecar)
+    assert counts["dialogue_rows"] == 8
+    assert counts["dialogue_versions"] == 8
+
+    def run_all():
+        compact_text_cache._clear_meta_cache()
+        connection = sqlite3.connect(db_file)
+        try:
+            helper, common = _bind_helper_to_connection(monkeypatch, connection)
+            monkeypatch.setattr(helper, "_RAW_CHARACTER_NAME_CACHE", {})
+            log: list[str] = []
+            connection.set_trace_callback(log.append)
+            versions = [(None, None), ("1.0", None), ("4.0", None), (None, "4.0"), ("1.0", "4.0")]
+            results = []
+            for created, updated in versions:
+                version = {"created_version": created, "updated_version": updated}
+                results.append(
+                    [
+                        helper.selectDialogueByTalkerType("TALK_ROLE_PLAYER", 50, **version),
+                        helper.countDialogueByTalkerType("TALK_ROLE_PLAYER", **version),
+                        helper.selectDialogueByTalkerKeyword("凯瑟", 1, 50, **version),
+                        helper.countDialogueByTalkerKeyword("凯瑟", 1, **version),
+                        helper.selectFetterBySpeakerKeyword("派蒙", 1, 50, **version),
+                        helper.countFetterBySpeakerKeyword("派蒙", 1, **version),
+                        helper.selectAvatarStoryBySpeakerKeyword("派蒙", 1, 50, **version),
+                        helper.countAvatarStoryBySpeakerKeyword("派蒙", 1, **version),
+                        # Two characters read the text by scanning, three or more use the FTS index.
+                        *(
+                            result
+                            for word in ("旅行", "旅行者", "的旅行")
+                            for result in (
+                                helper.selectDialogueByTalkerAndKeywordWithCount("凯瑟", word, 1, 50, **version),
+                                helper.countDialogueByTalkerAndKeyword("凯瑟", word, 1, **version),
+                                helper.selectDialogueByTalkerTypeAndKeyword("TALK_ROLE_PLAYER", word, 1, 50, **version),
+                                helper.countDialogueByTalkerTypeAndKeyword("TALK_ROLE_PLAYER", word, 1, **version),
+                                helper.selectFetterBySpeakerAndKeyword("派蒙", word, 1, 50, **version),
+                                helper.countFetterBySpeakerAndKeyword("派蒙", word, 1, **version),
+                                helper.selectAvatarStoryBySpeakerAndKeyword("派蒙", word, 1, 50, **version),
+                                helper.countAvatarStoryBySpeakerAndKeyword("派蒙", word, 1, **version),
+                                *(
+                                    helper.selectTextMapFromKeywordBySourceTypeWithCount(word, 1, kind, 50, **version)
+                                    for kind in ("dialogue", "voice", "story", "item")
+                                ),
+                            )
+                        ),
+                        helper.selectNpcDialogueSearchEntries("", 1, **version),
+                    ]
+                )
+            results.append([helper.getManualTextMap("PLAYER_NAME", 1), helper.getManualTextMap("NONE", 1)])
+            results.append([helper.selectVoicePathFromTextHash(value) for value in (100, 101, 9801, 5001)])
+            results.append(common.getTranslateObj("", 1, "旅行者", 1, 50, updated_version="4.0"))
+            results.append(common.getTranslateObj("旅行", 1, "凯瑟琳", 1, 50))
+            return results, "\n".join(log)
+        finally:
+            connection.close()
+
+    try:
+        results, statements = run_all()
+        # Only another language changed text 9801 in 4.0, and it still has to match.
+        assert [row[0] for row in results[3][0]] == [9801]
+        assert results[0][1] == 4
+        assert [row[0] for row in results[0][2]] == [100, 105, 2002, 9803]
+        assert results[-4] == ["旅行者", None]
+        assert results[-3] == ["VO_100.wem", "VO_FETTER_101.wem", None, None]
+        assert "genshin_compact.dialogue_row" in statements
+        assert "genshin_compact.dialogue_text_version" in statements
+
+        # A sidecar built by older code, then no sidecar at all, must return the same rows.
+        old_sidecar = sqlite3.connect(sidecar)
+        for table in ("dialogue_row", "dialogue_text_version", "dialogue_line"):
+            old_sidecar.execute(f"DROP TABLE {table}")
+        old_sidecar.commit()
+        old_sidecar.close()
+        fallback, statements = run_all()
+        assert fallback == results
+        assert "genshin_compact.dialogue_row" not in statements
+        assert "genshin_compact.dialogue_text_version" not in statements
+        sidecar.unlink()
+        assert run_all()[0] == results
+
+        # The copy cannot stand in for dialogue when a row has no text or no id.
+        setup_conn = sqlite3.connect(db_file)
+        setup_conn.execute("INSERT INTO dialogue(dialogueId, talkerType) VALUES (9899, 'TALK_ROLE_PLAYER')")
+        setup_conn.commit()
+        setup_conn.close()
+        counts = build_compact_text(db_file, sidecar)
+        assert counts["dialogue_rows"] == counts["dialogue_versions"] == 0
+        partial, statements = run_all()
+        assert partial[0][1] == 5
+        assert "genshin_compact.dialogue_row" not in statements
+    finally:
+        compact_text_cache._clear_meta_cache()

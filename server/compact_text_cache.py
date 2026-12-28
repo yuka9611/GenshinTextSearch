@@ -7,12 +7,14 @@ import os
 import re
 import sqlite3
 import threading
+from functools import lru_cache
 from pathlib import Path
 
 _ALIAS = "genshin_compact"
 _DEFAULT_ALLOWED_LANGS = frozenset({1, 4, 9})
 FLAG_HAS_VOICE = 1
 FLAG_HAS_KNOWN_SOURCE = 2
+TEXT_HASH_INDEX = "compact_text_lang_hash"
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _REQUIRED_COLUMNS = frozenset(
     {
@@ -55,6 +57,17 @@ def detach_compact_text(connection: sqlite3.Connection | None) -> None:
     except sqlite3.Error as exc:
         if "interrupted" in str(exc).lower():
             raise
+
+
+@lru_cache(maxsize=32)
+def _resolve_absolute(path: str) -> Path:
+    return Path(path).resolve()
+
+
+def _resolved(path: str | Path) -> Path:
+    """Resolve symlinks once per path; callers still stat the file on every call."""
+    text = str(path)
+    return _resolve_absolute(text) if os.path.isabs(text) else Path(text).resolve()
 
 
 def _active_wal(source_path: Path) -> bool:
@@ -105,7 +118,7 @@ def _ensure_compact_text_attached(
         if not main_file:
             return None
 
-        source_path = Path(main_file).resolve()
+        source_path = _resolved(main_file)
         if _active_wal(source_path):
             detach_compact_text(connection)
             return None
@@ -122,7 +135,7 @@ def _ensure_compact_text_attached(
             detach_compact_text(connection)
             return None
 
-        cache_path = candidate_cache.resolve()
+        cache_path = _resolved(candidate_cache)
         cache_stat = cache_path.stat()
         cache_stat_tuple = (
             cache_stat.st_size,
@@ -139,7 +152,7 @@ def _ensure_compact_text_attached(
         attached_same = False
         if _ALIAS in databases and databases[_ALIAS]:
             try:
-                attached_same = Path(databases[_ALIAS]).resolve() == cache_path
+                attached_same = _resolved(databases[_ALIAS]) == cache_path
             except OSError:
                 attached_same = False
 
@@ -244,3 +257,104 @@ def resolve_compact_text_table(
     if allowed_langs is None or lang_code not in allowed_langs:
         return None
     return f"{_ALIAS}.compact_text"
+
+
+def _resolve_optional_table(
+    connection: sqlite3.Connection | None,
+    lang_code: int,
+    table_name: str,
+    object_type: str = "table",
+) -> str | None:
+    """Return a table (or index) that sidecars built by older code may not contain."""
+    if resolve_compact_text_table(connection, lang_code) is None or connection is None:
+        return None
+    try:
+        row = connection.execute(
+            f"SELECT 1 FROM {_ALIAS}.sqlite_master WHERE type=? AND name=?",
+            (object_type, table_name),
+        ).fetchone()
+    except sqlite3.Error as exc:
+        if "interrupted" in str(exc).lower():
+            raise
+        return None
+    return f"{_ALIAS}.{table_name}" if row else None
+
+
+def resolve_label_text_table(
+    connection: sqlite3.Connection | None,
+    lang_code: int,
+) -> str | None:
+    """Return the quest/chapter/readable label table when the sidecar provides one."""
+    return _resolve_optional_table(connection, lang_code, "label_text")
+
+
+def resolve_npc_text_table(
+    connection: sqlite3.Connection | None,
+    lang_code: int,
+) -> str | None:
+    """Return the NPC name and latest dialogue version table when available."""
+    return _resolve_optional_table(connection, lang_code, "npc_text")
+
+
+def resolve_dialogue_quest_table(
+    connection: sqlite3.Connection | None,
+    lang_code: int,
+) -> str | None:
+    """Return the (dialogue text hash, questId) table when the sidecar provides one."""
+    return _resolve_optional_table(connection, lang_code, "dialogue_quest")
+
+
+def resolve_text_by_hash_table(
+    connection: sqlite3.Connection | None,
+    lang_codes: list[int] | tuple[int, ...],
+) -> str | None:
+    """Return compact_text when it covers every language and can look up by hash."""
+    if not lang_codes:
+        return None
+    for lang_code in lang_codes[1:]:
+        if resolve_compact_text_table(connection, lang_code) is None:
+            return None
+    index = _resolve_optional_table(connection, lang_codes[0], TEXT_HASH_INDEX, "index")
+    return f"{_ALIAS}.compact_text" if index else None
+
+
+def resolve_known_source_langs(connection: sqlite3.Connection | None) -> tuple[int, ...]:
+    """Languages whose compact_text rows can answer known-source checks by hash."""
+    allowed_langs = sorted(_ensure_compact_text_attached(connection) or ())
+    if resolve_text_by_hash_table(connection, allowed_langs) is None:
+        return ()
+    return tuple(allowed_langs)
+
+
+def resolve_dialogue_line_table(connection: sqlite3.Connection | None) -> str | None:
+    """Return the per-hash speaker, talk and voice path table when available."""
+    allowed_langs = _ensure_compact_text_attached(connection)
+    if not allowed_langs:
+        return None
+    return _resolve_optional_table(connection, min(allowed_langs), "dialogue_line")
+
+
+def resolve_dialogue_row_table(connection: sqlite3.Connection | None) -> str | None:
+    """Return the copy of dialogue's columns, clustered and indexed for lookups."""
+    allowed_langs = _ensure_compact_text_attached(connection)
+    if not allowed_langs:
+        return None
+    return _resolve_optional_table(connection, min(allowed_langs), "dialogue_row")
+
+
+def resolve_dialogue_text_version_table(connection: sqlite3.Connection | None) -> str | None:
+    """Return the versions each dialogue text has in any language; -1 stands for NULL."""
+    allowed_langs = _ensure_compact_text_attached(connection)
+    if not allowed_langs:
+        return None
+    return _resolve_optional_table(connection, min(allowed_langs), "dialogue_text_version")
+
+
+def resolve_npc_dialogue_group_tables(
+    connection: sqlite3.Connection | None,
+    lang_code: int,
+) -> tuple[str, str] | None:
+    """Return the (group, group version) tables; NULL key parts are stored as -1."""
+    groups = _resolve_optional_table(connection, lang_code, "npc_dialogue_group")
+    versions = _resolve_optional_table(connection, lang_code, "dialogue_group_version")
+    return (groups, versions) if groups and versions else None
