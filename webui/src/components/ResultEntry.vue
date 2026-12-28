@@ -329,7 +329,7 @@ const showUpdatedVersionTag = () => {
 </script>
 
 <template>
-    <article class="entry" :data-source-type="primarySource?.sourceType || undefined">
+    <article class="entry" :class="{ isHeadless: !showSourcePanel }" :data-source-type="primarySource?.sourceType || undefined">
         <header v-if="showSourcePanel" class="entryHead">
             <span class="sourceType">{{ sourceTypeLabel }}</span>
             <StylizedText :text="sourceTitle" :keyword="$props.keyword" class="sourceTitle" />
@@ -410,6 +410,15 @@ const showUpdatedVersionTag = () => {
 
 .entry:first-child:last-child {
     border-radius: var(--radius-panel);
+}
+
+/* 没有来源标题栏的条目，用一条底色带与上一条隔开 */
+.entry.isHeadless:not(:first-child)::before {
+    content: "";
+    display: block;
+    height: 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--sunken);
 }
 
 .entry[data-source-type="dialogue"],
