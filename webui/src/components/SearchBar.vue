@@ -280,9 +280,27 @@ const onSearch = () => {
     padding: 0;
   }
 
-  .searchBtn span,
-  .searchHistory {
+  .searchBtn span {
     display: none;
+  }
+
+  /* 与筛选栏一致，窄屏排成一行横向滑动 */
+  .searchHistory {
+    gap: 0 4px;
+    margin: 2px calc(-1 * var(--content-gutter)) 0;
+    padding: 0 var(--content-gutter);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  .searchHistory::-webkit-scrollbar {
+    display: none;
+  }
+
+  .historyTag {
+    min-height: 36px;
+    padding: 0 8px;
   }
 }
 </style>
