@@ -1811,11 +1811,14 @@ def _extract_top_level_talk_step_ids_from_quest_bin(quest_bin: dict) -> dict[int
 def getQuestDescription(questId: int, langCode: int = 1) -> str:
     if _table_has_column("quest", "descTextMapHash"):
         with closing(conn.cursor()) as cursor:
-            row = cursor.execute(
-                "select content from quest join textMap on quest.descTextMapHash=textMap.hash "
+            _execute_text_query(
+                cursor,
+                [langCode],
+                f"select content from quest join {_TEXT_SOURCE} as textMap on quest.descTextMapHash=textMap.hash "
                 "where quest.questId=? and textMap.lang=?",
                 (questId, langCode),
-            ).fetchone()
+            )
+            row = cursor.fetchone()
         if row and row[0] and not is_excluded_quest_text(row[0]):
             return _normalize_output_text(row[0], langCode) or ""
 
@@ -1835,11 +1838,14 @@ def getQuestLongDescription(questId: int, langCode: int = 1) -> str:
     if not _table_has_column("quest", "longDescTextMapHash"):
         return ""
     with closing(conn.cursor()) as cursor:
-        row = cursor.execute(
-            "select content from quest join textMap on quest.longDescTextMapHash=textMap.hash "
+        _execute_text_query(
+            cursor,
+            [langCode],
+            f"select content from quest join {_TEXT_SOURCE} as textMap on quest.longDescTextMapHash=textMap.hash "
             "where quest.questId=? and textMap.lang=?",
             (questId, langCode),
-        ).fetchone()
+        )
+        row = cursor.fetchone()
     if row and row[0] and not is_excluded_quest_text(row[0]):
         return _normalize_output_text(row[0], langCode) or ""
     return ""
@@ -1853,15 +1859,18 @@ def getQuestStepTitleMap(questId: int, langCode: int = 1) -> dict[int, str]:
     talk_title_map: dict[int, str] = {}
     if _table_has_column("questTalk", "stepTitleTextMapHash"):
         with closing(conn.cursor()) as cursor:
-            rows = cursor.execute(
+            _execute_text_query(
+                cursor,
+                [langCode],
                 "select questTalk.talkId, textMap.content "
-                "from questTalk join textMap on questTalk.stepTitleTextMapHash=textMap.hash "
+                f"from questTalk join {_TEXT_SOURCE} as textMap on questTalk.stepTitleTextMapHash=textMap.hash "
                 "where questTalk.questId=? and textMap.lang=? "
                 "and coalesce(questTalk.coopQuestId, 0)=0 "
                 "and questTalk.stepTitleTextMapHash is not null and questTalk.stepTitleTextMapHash<>0 "
                 "order by questTalk.talkId",
                 (questId, langCode),
-            ).fetchall()
+            )
+            rows = cursor.fetchall()
         if rows:
             talk_title_map.update(
                 {
@@ -7713,7 +7722,7 @@ def countQuestDialogues(questId: int) -> int:
                 "from (select distinct talkId, coalesce(coopQuestId, 0) as coopQuestId from questTalk where questId=?) qt "
                 + _quest_talk_dialogue_join_sql("qt", "d", "tdl")
                 + (
-                    "left join textMap dialogueText on d.textHash = dialogueText.hash and dialogueText.lang = ? "
+                    f"left join {_TEXT_SOURCE} dialogueText on d.textHash = dialogueText.hash and dialogueText.lang = ? "
                     if use_text_filter
                     else ""
                 )
@@ -7728,7 +7737,7 @@ def countQuestDialogues(questId: int) -> int:
                 + _quest_talk_dialogue_join_condition("qt", "d")
                 + ") "
                 + (
-                    "left join textMap dialogueText on d.textHash = dialogueText.hash and dialogueText.lang = ? "
+                    f"left join {_TEXT_SOURCE} dialogueText on d.textHash = dialogueText.hash and dialogueText.lang = ? "
                     if use_text_filter
                     else ""
                 )
@@ -7738,7 +7747,7 @@ def countQuestDialogues(questId: int) -> int:
         if use_text_filter:
             params.append(source_lang)
         params.extend(dialogue_filter_params)
-        cursor.execute(sql, params)
+        _execute_text_query(cursor, [source_lang] if use_text_filter else [], sql, params)
         row = cursor.fetchone()
         return row[0] if row else 0
 
@@ -7769,7 +7778,7 @@ def selectQuestDialoguesPaged(
                 "from " + quest_talks
                 + _quest_talk_dialogue_join_sql("qt", "d", "tdl")
                 + (
-                    "left join textMap dialogueText on d.textHash = dialogueText.hash and dialogueText.lang = ? "
+                    f"left join {_TEXT_SOURCE} dialogueText on d.textHash = dialogueText.hash and dialogueText.lang = ? "
                     if use_text_filter
                     else ""
                 )
@@ -7786,7 +7795,7 @@ def selectQuestDialoguesPaged(
                 + _quest_talk_dialogue_join_condition("qt", "d")
                 + ") "
                 + (
-                    "left join textMap dialogueText on d.textHash = dialogueText.hash and dialogueText.lang = ? "
+                    f"left join {_TEXT_SOURCE} dialogueText on d.textHash = dialogueText.hash and dialogueText.lang = ? "
                     if use_text_filter
                     else ""
                 )
@@ -7805,7 +7814,7 @@ def selectQuestDialoguesPaged(
                 sql += " limit -1"
             sql += " offset ?"
             params.append(offset)
-        cursor.execute(sql, params)
+        _execute_text_query(cursor, [source_lang] if use_text_filter else [], sql, params)
         return cursor.fetchall()
 
 

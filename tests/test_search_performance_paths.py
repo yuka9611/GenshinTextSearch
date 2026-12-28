@@ -1942,3 +1942,60 @@ def test_filtered_searches_read_compact_sidecar_with_parity(tmp_path, monkeypatc
         assert "genshin_compact.dialogue_row" not in statements
     finally:
         compact_text_cache._clear_meta_cache()
+
+
+def test_quest_dialogues_batch_lookups_and_read_compact_sidecar(tmp_path, monkeypatch):
+    from dbBuild.build_compact_text_cache import build as build_compact_text
+    import compact_text_cache
+
+    compact_text_cache._clear_meta_cache()
+    db_file = tmp_path / "data.db"
+    lines = range(60)
+    setup_conn = sqlite3.connect(db_file)
+    _create_full_schema(setup_conn)
+    _seed_sample_data(setup_conn)
+    setup_conn.executemany(
+        "INSERT INTO textMap(hash, content, lang, created_version_id, updated_version_id) VALUES (?, ?, ?, 1, 2)",
+        [(9900 + i, f"任务台词{i}", 1) for i in lines]
+        + [(9900 + i, f"Quest line {i}", 4) for i in lines]
+        + [(9999, "(test)测试台词", 1)],
+    )
+    setup_conn.executemany(
+        "INSERT INTO dialogue(dialogueId, talkerType, talkerId, talkId, textHash, coopQuestId) VALUES (?, ?, ?, 600, ?, NULL)",
+        [(9900 + i, "TALK_ROLE_NPC" if i % 2 else "TALK_ROLE_PLAYER", 1001, 9900 + i) for i in lines]
+        + [(9999, "TALK_ROLE_PLAYER", 0, 9999)],
+    )
+    setup_conn.execute("DROP TABLE talk_dialogue_link")
+    setup_conn.execute("INSERT INTO questTalk(questId, talkId, coopQuestId) VALUES (700, 600, 0)")
+    setup_conn.execute("INSERT INTO textMap_fts(textMap_fts) VALUES ('rebuild')")
+    setup_conn.commit()
+    setup_conn.close()
+    sidecar = tmp_path / "compact_text_cache.db"
+    build_compact_text(db_file, sidecar)
+
+    def run(page_size):
+        connection = sqlite3.connect(db_file)
+        try:
+            helper, common = _bind_helper_to_connection(monkeypatch, connection)
+            monkeypatch.setattr(helper, "_QUEST_STEP_TALK_MAP_CACHE", {})
+            common.getQuestDialogues(700, 1, 1, page_size)  # fill schema caches
+            log: list[str] = []
+            connection.set_trace_callback(log.append)
+            return common.getQuestDialogues(700, 1, 1, page_size), log
+        finally:
+            connection.close()
+
+    try:
+        (result, total), statements = run(200)
+        assert total == len(result["dialogues"]) == len(lines)
+        assert result["dialogues"][1]["translates"]["1"] == "任务台词1"
+        assert {entry["dialogueId"] for entry in result["dialogues"]} == {9900 + i for i in lines}
+        # The number of statements depends on the speakers, not on the lines.
+        assert len(statements) == len(run(2)[1])
+        assert not any("join textMap dialogueText" in statement for statement in statements)
+
+        sidecar.unlink()
+        compact_text_cache._clear_meta_cache()
+        assert run(200)[0] == (result, total)
+    finally:
+        compact_text_cache._clear_meta_cache()

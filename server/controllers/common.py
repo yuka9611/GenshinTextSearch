@@ -1565,6 +1565,23 @@ def queryTextHashInfoBatch(
     return results
 
 
+def _build_dialogue_entries(rows, langs: 'list[int]', sourceLangCode: int) -> list[dict]:
+    """
+    构建一页对话：译文、语音和版本按页批量查询，说话人名称每人只查一次
+    rows 的每一项为 (textHash, talkerType, talkerId, dialogueId, ...)
+    """
+    rows = rows or []
+    entries = queryTextHashInfoBatch([row[0] for row in rows], langs, sourceLangCode)
+    talker_names: dict[tuple, str | None] = {}
+    for entry, (_text_hash, talker_type, talker_id, dialogue_id, *_rest) in zip(entries, rows):
+        talker = (talker_type, talker_id)
+        if talker not in talker_names:
+            talker_names[talker] = databaseHelper.getTalkerName(talker_type, talker_id, sourceLangCode)
+        entry['talker'] = talker_names[talker]
+        entry['dialogueId'] = dialogue_id
+    return entries
+
+
 def _resolve_avatar_query_langs(search_lang: int | None = None) -> tuple[list[int], int, int]:
     """
     解析角色查询的语言设置
@@ -4336,13 +4353,9 @@ def getDialogueGroup(
         safe_page_size,
         (safe_page - 1) * safe_page_size,
     )
-    dialogues = []
-    for dialogue_text_hash, talkerType, talkerId, dialogueId in raw_dialogues:
-        obj = queryTextHashInfo(dialogue_text_hash, langs, sourceLangCode, False)
-        obj["talker"] = databaseHelper.getTalkerName(talkerType, talkerId, sourceLangCode)
-        obj["dialogueId"] = dialogueId
+    dialogues = _build_dialogue_entries(raw_dialogues, langs, sourceLangCode)
+    for obj in dialogues:
         obj["talkId"] = resolved_talk_id
-        dialogues.append(obj)
 
     created_raw, updated_raw = databaseHelper.getDialogueGroupVersionInfo(
         resolved_talk_id,
@@ -4580,16 +4593,13 @@ def getQuestDialogues(
     total = databaseHelper.countQuestDialogues(questId)
     offset = (page - 1) * page_size
     rows = databaseHelper.selectQuestDialoguesPaged(questId, page_size, offset)
-    dialogues = []
+    dialogues = _build_dialogue_entries(rows, langs, sourceLangCode)
 
-    for textHash, talkerType, talkerId, dialogueId, talkId in rows:
-        obj = queryTextHashInfo(textHash, langs, sourceLangCode, False)
-        obj['talker'] = databaseHelper.getTalkerName(talkerType, talkerId, sourceLangCode)
-        obj['dialogueId'] = dialogueId
+    for obj, row in zip(dialogues, rows):
+        talkId = row[4]
         obj['talkId'] = talkId
         obj['stepTitle'] = stepTitleMap.get(talkId) or ""
         obj['isWalkingDialogue'] = talkId in inferredTalkIds
-        dialogues.append(obj)
 
     return {
         "talkQuestName": questCompleteName,
@@ -4663,18 +4673,9 @@ def getTalkFromHash(
         safe_page_size,
         offset,
     )
-    dialogues = []
-
-    if rawDialogues is None:
-        rawDialogues = []
-
-    for rawDialogue in rawDialogues:
-        dialogue_text_hash, talkerType, talkerId, dialogueId = rawDialogue
-        obj = queryTextHashInfo(dialogue_text_hash, langs, sourceLangCode, False)
-        obj['talker'] = databaseHelper.getTalkerName(talkerType, talkerId, sourceLangCode)
-        obj['dialogueId'] = dialogueId
+    dialogues = _build_dialogue_entries(rawDialogues, langs, sourceLangCode)
+    for obj in dialogues:
         obj['isSelectedHash'] = obj.get('hash') == requested_text_hash
-        dialogues.append(obj)
 
     # 获取版本信息
     created_raw, updated_raw = None, None

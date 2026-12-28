@@ -1,11 +1,12 @@
 <script setup>
 import { langTag } from "@/utils/langTag";
+import { isVoiceAvailableForLang } from "@/utils/dialogueVoice";
 import global from "@/global/global"
 import api from "@/api/keywordQuery";
 
 import {useRoute, useRouter} from "vue-router";
-import {onBeforeUnmount, onDeactivated, reactive, ref, watch, computed} from "vue";
-import PlayVoiceButton from "@/components/PlayVoiceButton.vue";
+import {onBeforeUnmount, onDeactivated, reactive, ref, shallowRef, watch, computed} from "vue";
+import DialogueTable from "@/components/DialogueTable.vue";
 import StylizedText from "@/components/StylizedText.vue";
 import AudioPlayer from "@liripeng/vue-audio-player";
 import {Close, CopyDocument, VideoPlay} from "@element-plus/icons-vue";
@@ -33,7 +34,6 @@ const UI_TEXT = Object.freeze({
     prev: "上一页",
     next: "下一页",
     last: "末页",
-    speaker: "说话人",
     playAll: "播放全部",
     voice: "语音",
     autoLoop: "自动循环播放",
@@ -42,13 +42,10 @@ const UI_TEXT = Object.freeze({
     created: "创建",
     updated: "更新",
     unknown: "未知",
-    version: "版本",
     talkId: "对话 ID",
     walkingDialogue: "途中对白",
     inferredQuest: "按对话编号推断",
     viewQuest: "查看所属任务",
-    audioUnavailable: "当前语言暂无语音",
-    audioMissing: "未找到语音文件",
     noPlayableAudio: "当前语言没有可播放的语音",
 })
 
@@ -87,7 +84,7 @@ const currentQuestId = ref(null)
 const currentDialogueId = ref(null)
 
 let playVoiceButtonDict = {}
-let playableDialogueIdList = []
+const playableDialogueIdList = shallowRef([])
 
 const { chosenLanguages, setPageLanguages } = usePageLanguages('talk', () => {
     // 只补译文，停留在当前页
@@ -145,7 +142,7 @@ const updateContentScrollClass = () => {
 const reloadPage = () => {
     keyword.value = route.query.keyword
     playVoiceButtonDict = {}
-    playableDialogueIdList = []
+    playableDialogueIdList.value = []
     questName.value = UI_TEXT.taskText
     questInferred.value = false
     questHasDialogues.value = true
@@ -478,11 +475,6 @@ const copyDialogueText = async (text) => {
     }
 }
 
-const isCopyableText = (text) => {
-    const normalized = normalizeCopyText(text)
-    return normalized.trim().length > 0
-}
-
 const resolveVersionValue = (versionTag, rawVersion) => {
     if (versionTag) return String(versionTag).trim()
     if (rawVersion) return String(rawVersion).trim()
@@ -535,21 +527,6 @@ watch(dialogueArea, (element) => {
     if (element) dialogueAreaObserver.observe(element)
 })
 onBeforeUnmount(() => dialogueAreaObserver.disconnect())
-
-const isVoiceAvailableForLang = (entry, langCode) => {
-    const availableVoiceLangs = entry?.availableVoiceLangs || []
-    return entry?.voicePaths?.length > 0 && availableVoiceLangs.includes(Number(langCode))
-}
-
-const shouldShowVoiceButton = (entry, langCode) => {
-    if (!entry?.voicePaths?.length) {
-        return false
-    }
-    if (isVoiceAvailableForLang(entry, langCode)) {
-        return true
-    }
-    return !(entry?.availableVoiceLangs?.length > 0)
-}
 
 const hasPlayableVoicesForLang = (langCode) => {
     return dialogues.value.some((entry) => isVoiceAvailableForLang(entry, langCode))
@@ -627,7 +604,7 @@ const onShowPlayerButtonClicked = () => {
 const onVoicePlay = (voiceUrl, dialogueId) => {
     currentPlayingIndex.value = 0
     voicePlayer.value.currentPlayIndex = 0
-    playableDialogueIdList = [dialogueId]
+    playableDialogueIdList.value = [dialogueId]
     if(firstShowPlayer){
         showPlayer.value = true;
         firstShowPlayer = false
@@ -658,7 +635,7 @@ const playAllLangVoice = async (langCode) => {
     }
 
     let newAudios = []
-    playableDialogueIdList = []
+    const newDialogueIds = []
     voiceListLoadingInfo.total = dialogues.value.length
     voiceListLoadingInfo.current = 0
     voiceListLoadingInfo.percentage = 0
@@ -674,7 +651,7 @@ const playAllLangVoice = async (langCode) => {
         let currentUrl = await voiceButton.getAudioUrl(false)
         if (currentUrl) {
             newAudios.push(currentUrl)
-            playableDialogueIdList.push(dialogue.dialogueId)
+            newDialogueIds.push(dialogue.dialogueId)
         }
         voiceListLoadingInfo.current += 1;
         voiceListLoadingInfo.percentage = 100 * voiceListLoadingInfo.current / voiceListLoadingInfo.total
@@ -695,6 +672,7 @@ const playAllLangVoice = async (langCode) => {
     }
 
 
+    playableDialogueIdList.value = newDialogueIds
     audio.value = newAudios
     voicePlayer.value.currentPlayIndex = 0
     // Audio player behavior
@@ -721,7 +699,7 @@ const onBeforeNextAudio = (next) => {
 const onPlay = () => {
     currentPlayingIndex.value = voicePlayer.value.currentPlayIndex
     if(autoScroll.value) {
-        let dialogueId = playableDialogueIdList[currentPlayingIndex.value]
+        let dialogueId = playableDialogueIdList.value[currentPlayingIndex.value]
         // 被收起的语言没有按钮，取任意一个仍在页面上的
         let voiceButton = Object.values(playVoiceButtonDict).map((buttons) => buttons[dialogueId]).find(Boolean)
         voiceButton && voiceButton.scrollTo()
@@ -730,16 +708,7 @@ const onPlay = () => {
 
 }
 
-const tableRowClassName = ({row, rowIndex}) => {
-    const classNames = []
-    if (row.isSelectedHash) {
-        classNames.push('selectedHashDialogue')
-    }
-    if(currentPlayingIndex.value >= 0 && row.dialogueId === playableDialogueIdList[currentPlayingIndex.value] ) {
-        classNames.push('playingDialogue')
-    }
-    return classNames.join(' ')
-}
+const playingDialogueId = computed(() => playableDialogueIdList.value[currentPlayingIndex.value] ?? null)
 
 useDisplayPreferenceRefresh(reloadPage, () => route.name === 'talkView')
 
@@ -846,7 +815,7 @@ onDeactivated(() => {
                     @click="playAllLangVoice(langCode)"
                 >{{ global.languages[langCode] }}</el-button>
             </div>
-            <div class="dialogueGroups" :class="{ isStacked }" :style="{ '--language-count': displayLanguages.length }">
+            <div class="dialogueGroups">
                 <div v-for="group in dialogueGroups" :key="group.talkId || 'single'" class="dialogueGroup">
                     <h2 v-if="group.talkId" class="dialogueGroupTitle">
                         <template v-if="group.rows[0]?.isWalkingDialogue">
@@ -855,50 +824,19 @@ onDeactivated(() => {
                         </template>
                         <template v-else>{{ group.stepTitle || `${UI_TEXT.talkId} ${group.talkId}` }}</template>
                     </h2>
-                    <el-table :key="displayLanguages.join()" :data="group.rows" :row-class-name="tableRowClassName">
-                        <el-table-column prop="talker" :label="UI_TEXT.speaker" :width="SPEAKER_COLUMN_WIDTH" class-name="speakerCell" />
-                        <el-table-column v-if="showDialogueVersions" :label="UI_TEXT.version" :width="VERSION_COLUMN_WIDTH" class-name="versionCell">
-                            <template #default="scope">
-                                <div class="rowVersionTags">
-                                    <span class="versionTag" :title="scope.row.createdVersionRaw || ''">{{ UI_TEXT.created }} {{ formatVersionTag(scope.row.createdVersion, scope.row.createdVersionRaw) }}</span>
-                                    <span v-if="shouldShowUpdatedVersionTag(scope.row.createdVersion, scope.row.createdVersionRaw, scope.row.updatedVersion, scope.row.updatedVersionRaw)" class="versionTag" :title="scope.row.updatedVersionRaw || ''">{{ UI_TEXT.updated }} {{ formatVersionTag(scope.row.updatedVersion, scope.row.updatedVersionRaw) }}</span>
-                                </div>
-                            </template>
-                        </el-table-column>
-                        <template v-for="langCode in displayLanguages" :key="langCode">
-                            <el-table-column width="40" class-name="voiceCell">
-                                <template #default="scope">
-                                    <span v-if="shouldShowVoiceButton(scope.row, langCode)">
-                                        <PlayVoiceButton v-for="voice in scope.row.voicePaths"
-                                                          :voice-path="voice" :lang-code="langCode"
-                                                          size="small"
-                                                          :disabled="!isVoiceAvailableForLang(scope.row, langCode)"
-                                                          :disabled-tooltip="UI_TEXT.audioUnavailable"
-                                                          :unavailable-message="UI_TEXT.audioMissing"
-                                                          @on-voice-play="(url) =>{ onVoicePlay(url, scope.row.dialogueId)}"
-                                                          :ref = "(el) => {registerVoicePlayButton(el, langCode, scope.row.dialogueId)}"
-                                        />
-                                    </span>
-                                </template>
-                            </el-table-column>
-                            <el-table-column :label="global.languages[langCode]" min-width="240">
-                                <template #default="scope">
-                                    <div class="dialogueCell">
-                                        <span v-if="isStacked && displayLanguages.length > 1" class="dialogueLanguage">{{ global.languages[langCode] }}</span>
-                                        <StylizedText :text="scope.row.translates[langCode]" :keyword="keyword" :lang="langTag(langCode)" class="dialogueText" />
-                                        <button
-                                            v-if="isCopyableText(scope.row.translates[langCode])"
-                                            type="button"
-                                            class="iconButton copyDialogueButton"
-                                            :title="UI_TEXT.copy"
-                                            :aria-label="UI_TEXT.copy"
-                                            @click="copyDialogueText(scope.row.translates[langCode])"
-                                        ><i class="fi fi-rr-copy" aria-hidden="true"></i></button>
-                                    </div>
-                                </template>
-                            </el-table-column>
-                        </template>
-                    </el-table>
+                    <DialogueTable
+                        :rows="group.rows"
+                        :languages="displayLanguages"
+                        :keyword="keyword"
+                        :show-versions="showDialogueVersions"
+                        :is-stacked="isStacked"
+                        :playing-dialogue-id="playingDialogueId"
+                        :speaker-width="SPEAKER_COLUMN_WIDTH"
+                        :version-width="VERSION_COLUMN_WIDTH"
+                        :register-voice-button="registerVoicePlayButton"
+                        @voice-play="onVoicePlay"
+                        @copy="copyDialogueText"
+                    />
                 </div>
             </div>
             <el-pagination
@@ -1096,21 +1034,6 @@ onDeactivated(() => {
     font-weight: 600;
 }
 
-.dialogueCell {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 8px;
-}
-
-.dialogueText {
-    max-width: 44em;
-    padding: 3px 0;
-    font-size: 1rem;
-    line-height: 1.7;
-    overflow-wrap: anywhere;
-}
-
 .playAllBar {
     display: flex;
     flex-wrap: wrap;
@@ -1121,112 +1044,6 @@ onDeactivated(() => {
 
 .playAllBar .el-button {
     margin-left: 0;
-}
-
-.dialogueLanguage {
-    flex: 0 0 6.5em;
-    padding-top: 6px;
-    color: var(--ink-3);
-    font-size: 0.8125rem;
-}
-
-.rowVersionTags {
-    display: flex;
-    flex-direction: column;
-    padding: 3px 0;
-}
-
-:deep(.el-table__cell) {
-    vertical-align: top;
-}
-
-:deep(.el-table .cell) {
-    word-break: normal;
-    overflow-wrap: anywhere;
-}
-
-:deep(.voiceCell .cell) {
-    padding: 3px 0 0 8px;
-    text-overflow: clip;
-}
-
-:deep(th.voiceCell .cell) {
-    padding-top: 0;
-}
-
-:deep(.speakerCell .cell) {
-    padding-top: 4px;
-    font-weight: 600;
-}
-
-:deep(th.speakerCell .cell) {
-    padding-top: 0;
-    font-weight: 500;
-}
-
-/* 金色标出当前位置：搜索命中的一行与正在播放的一行 */
-:deep(.selectedHashDialogue),
-:deep(.playingDialogue) {
-    --el-table-tr-bg-color: var(--mark-soft);
-    --el-table-row-hover-bg-color: var(--mark-soft);
-}
-
-:deep(.playingDialogue > td:first-child) {
-    box-shadow: inset 4px 0 0 var(--gold);
-}
-
-/* 并排放不下时：左侧说话人，右侧每种语言一行 */
-.isStacked :deep(.el-table),
-.isStacked :deep(.el-scrollbar__view),
-.isStacked :deep(table),
-.isStacked :deep(tbody) {
-    display: block !important;
-    width: 100% !important;
-}
-
-.isStacked :deep(colgroup),
-.isStacked :deep(.el-table__header-wrapper) {
-    display: none;
-}
-
-.isStacked :deep(tr) {
-    display: grid;
-    grid-template-columns: 116px 40px minmax(0, 1fr);
-    padding: 8px 0;
-    border-bottom: 1px solid var(--line);
-}
-
-.isStacked :deep(tbody tr:last-child) {
-    border-bottom: 0;
-}
-
-.isStacked :deep(.el-table__cell) {
-    display: block;
-    padding: 2px 0;
-    border-bottom: 0;
-}
-
-.isStacked :deep(td.speakerCell) {
-    grid-row: 1 / span calc(var(--language-count) + 1);
-}
-
-.isStacked :deep(td.versionCell) {
-    grid-column: 2 / -1;
-}
-
-.isStacked .rowVersionTags {
-    flex-direction: row;
-    gap: 12px;
-    padding: 0;
-}
-
-.isStacked .dialogueText {
-    flex: 1;
-    max-width: 52em;
-}
-
-.isStacked .copyDialogueButton {
-    margin-left: auto;
 }
 
 @media (max-width: 860px) {
@@ -1243,32 +1060,6 @@ onDeactivated(() => {
     .detailActions .pageLanguageSelect {
         flex: 1 1 0;
         min-width: 0;
-    }
-
-    .isStacked :deep(tr) {
-        grid-template-columns: 40px minmax(0, 1fr);
-    }
-
-    .isStacked :deep(td.speakerCell),
-    .isStacked :deep(td.versionCell) {
-        grid-row: auto;
-        grid-column: 1 / -1;
-    }
-
-    .isStacked .dialogueCell {
-        flex-wrap: wrap;
-        gap: 0 8px;
-    }
-
-    .dialogueLanguage {
-        flex-basis: 100%;
-        padding-top: 3px;
-    }
-
-    .isStacked .dialogueText {
-        flex: 1 1 0;
-        min-width: 0;
-        padding-top: 0;
     }
 }
 </style>

@@ -36,6 +36,19 @@ const emit = defineEmits(["onVoicePlay"]);
 let audioUrl = undefined;
 
 const icon = ref();
+// 对话页一次有几百个按钮，提示框等到指向或聚焦时才创建
+const isTooltipMounted = ref(false);
+const isTooltipVisible = ref(false);
+
+const showTooltip = () => {
+    isTooltipMounted.value = true;
+    isTooltipVisible.value = true;
+};
+
+const hideTooltip = () => {
+    isTooltipVisible.value = false;
+};
+
 const tooltipText = computed(() => (props.disabled ? props.disabledTooltip : props.voicePath));
 
 const notifyUnavailable = (message, showError) => {
@@ -90,22 +103,31 @@ defineExpose({ getAudioUrl, scrollTo });
 </script>
 
 <template>
-    <el-tooltip :content="tooltipText">
-        <span
-            ref="icon"
-            class="iconButton voiceButton"
-            :class="{ isDisabled: disabled, isSmall: size === 'small' }"
-            role="button"
-            tabindex="0"
-            aria-label="播放语音"
-            :aria-disabled="disabled"
-            @click="playVoice"
-            @keydown.enter.prevent="playVoice"
-            @keydown.space.prevent="playVoice"
-        >
-            <i class="fi fi-rr-play"></i>
-        </span>
-    </el-tooltip>
+    <span
+        ref="icon"
+        class="iconButton voiceButton"
+        :class="{ isDisabled: disabled, isSmall: size === 'small' }"
+        role="button"
+        tabindex="0"
+        aria-label="播放语音"
+        :aria-disabled="disabled"
+        @click="playVoice"
+        @keydown.enter.prevent="playVoice"
+        @keydown.space.prevent="playVoice"
+        @mouseenter="showTooltip"
+        @mouseleave="hideTooltip"
+        @focus="showTooltip"
+        @blur="hideTooltip"
+    >
+        <i class="fi fi-rr-play"></i>
+        <el-tooltip
+            v-if="isTooltipMounted"
+            :visible="isTooltipVisible"
+            :content="tooltipText"
+            :virtual-ref="icon"
+            virtual-triggering
+        />
+    </span>
 </template>
 
 <style scoped>
