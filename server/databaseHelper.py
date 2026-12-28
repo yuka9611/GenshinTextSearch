@@ -5598,6 +5598,13 @@ def getTalkQuestId(talkId: int):
         return ans2[0][0]
 
 
+def hasQuestTalks(questId: int) -> bool:
+    """部分邀约任务没有关联对话，任务页会是空的。"""
+    with closing(conn.cursor()) as cursor:
+        cursor.execute('select 1 from questTalk where questId=? limit 1', (questId,))
+        return cursor.fetchone() is not None
+
+
 def getQuestName(questId, langCode) -> str:
     with closing(conn.cursor()) as cursor:
         sql2 = (f'select content from quest, {_TEXT_SOURCE} '

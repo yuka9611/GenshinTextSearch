@@ -2043,3 +2043,33 @@ def test_build_keyword_preview_centers_on_first_matching_space_separated_term():
     assert preview is not None
     assert "深渊" in preview
     assert not preview.startswith("开头有很多")
+
+
+@pytest.mark.parametrize(
+    "coop_quest_id, quest_id, has_quest_talks, expected",
+    [
+        (None, 1025, False, True),
+        (None, None, False, False),
+        (1900401, 19004, True, True),
+        (1900401, 19004, False, False),
+    ],
+)
+def test_talk_detail_reports_whether_its_quest_has_dialogues(
+    monkeypatch, coop_quest_id, quest_id, has_quest_talks, expected
+):
+    helper = controllers.databaseHelper
+    monkeypatch.setattr(controllers.config, "getSourceLanguage", lambda: 1)
+    monkeypatch.setattr(controllers.config, "getResultLanguagesForResponse", lambda *args: [1])
+    monkeypatch.setattr(helper, "getTalkInfo", lambda text_hash: (7, "TALK_ROLE_NPC", 1, coop_quest_id))
+    monkeypatch.setattr(helper, "getTalkQuestId", lambda talk_id: quest_id)
+    monkeypatch.setattr(helper, "getTalkQuestName", lambda *args: "任务")
+    monkeypatch.setattr(helper, "getCoopTalkQuestName", lambda *args: "任务")
+    monkeypatch.setattr(helper, "selectInferredQuestTalkIds", lambda quest_id: set())
+    monkeypatch.setattr(helper, "hasQuestTalks", lambda quest_id: has_quest_talks)
+    monkeypatch.setattr(helper, "countTalkContent", lambda *args: 0)
+    monkeypatch.setattr(helper, "selectTalkContentPaged", lambda *args: [])
+
+    result = controllers.getTalkFromHash(1, searchLang=1, page=1)
+
+    assert result["questId"] == quest_id
+    assert result["questHasDialogues"] is expected

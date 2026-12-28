@@ -4638,6 +4638,7 @@ def getTalkFromHash(
         questCompleteName = databaseHelper.getCoopTalkQuestName(coopQuestId, sourceLangCode)
 
     questInferred = questId is not None and talkId in databaseHelper.selectInferredQuestTalkIds(questId)
+    questHasDialogues = questId is not None and (coopQuestId is None or databaseHelper.hasQuestTalks(questId))
 
     safe_page_size = max(1, int(page_size) if page_size else 200)
     total = databaseHelper.countTalkContent(talkId, coopQuestId)
@@ -4687,6 +4688,7 @@ def getTalkFromHash(
         "talkQuestName": questCompleteName,
         "questId": questId,
         "questInferred": questInferred,
+        "questHasDialogues": questHasDialogues,
         "talkId": talkId,
         "dialogues": dialogues,
         "total": total,

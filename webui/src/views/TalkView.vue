@@ -46,6 +46,7 @@ const UI_TEXT = Object.freeze({
     talkId: "对话 ID",
     walkingDialogue: "途中对白",
     inferredQuest: "按对话编号推断",
+    viewQuest: "查看所属任务",
     audioUnavailable: "当前语言暂无语音",
     audioMissing: "未找到语音文件",
     noPlayableAudio: "当前语言没有可播放的语音",
@@ -56,6 +57,7 @@ const router = useRouter()
 const keyword = ref("")
 const questName = ref(UI_TEXT.taskText)
 const questInferred = ref(false)
+const questHasDialogues = ref(true)
 const textHash = ref(0)
 const dialogues = ref([])
 const isReadable = ref(false)
@@ -120,6 +122,16 @@ const displayMetaIds = computed(() => {
     return items
 })
 
+// 从单段对话跳到所属任务；已在任务页、没有所属任务或任务页没有对话时不显示
+const questLink = computed(() => {
+    const questId = toDisplayId(currentQuestId.value)
+    if (!questId || !questHasDialogues.value || isReadable.value || route.query.questId) return null
+    return {
+        path: "/talk",
+        query: { questId, keyword: route.query.keyword, searchLang: route.query.searchLang },
+    }
+})
+
 const updateContentScrollClass = () => {
     const content = document.querySelector(".content")
     if (!content) return
@@ -136,6 +148,7 @@ const reloadPage = () => {
     playableDialogueIdList = []
     questName.value = UI_TEXT.taskText
     questInferred.value = false
+    questHasDialogues.value = true
     dialogues.value = []
     readableTitle.value = ""
     readableFileName.value = ""
@@ -308,6 +321,8 @@ const reloadTalk = (useCurrentPage = true) => {
         questDescription.value = ""
         questLongDescription.value = ""
         questInferred.value = Boolean(talkContents.questInferred)
+        // 旧版接口没有这个字段，按有对话处理
+        questHasDialogues.value = talkContents.questHasDialogues !== false
         currentTalkId.value = talkContents.talkId ?? null
         currentQuestId.value = talkContents.questId ?? null
         currentDialogueId.value = null
@@ -778,6 +793,7 @@ onDeactivated(() => {
                             :title="subtitleUpdatedVersionRaw">{{ UI_TEXT.updated }} {{ formatVersionTag(subtitleUpdatedVersion, subtitleUpdatedVersionRaw) }}</span>
                     </div>
                 </div>
+                <RouterLink v-if="questLink" :to="questLink" class="questLink">{{ UI_TEXT.viewQuest }}</RouterLink>
             </div>
             <div class="detailActions">
                 <PageLanguageSelect :languages="displayLanguages" @change="setPageLanguages" />
@@ -970,6 +986,22 @@ onDeactivated(() => {
     display: flex;
     flex-wrap: wrap;
     gap: 4px 12px;
+}
+
+.questLink {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    min-height: 32px;
+    color: var(--accent);
+    font-size: 0.875rem;
+    font-weight: 500;
+    text-decoration: none;
+}
+
+.questLink:hover {
+    text-decoration: underline;
+    text-underline-offset: 4px;
 }
 
 .questDescriptionBlock {
