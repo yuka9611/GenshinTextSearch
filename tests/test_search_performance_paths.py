@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import threading
 
 import pytest
 
@@ -1997,5 +1998,61 @@ def test_quest_dialogues_batch_lookups_and_read_compact_sidecar(tmp_path, monkey
         sidecar.unlink()
         compact_text_cache._clear_meta_cache()
         assert run(200)[0] == (result, total)
+    finally:
+        compact_text_cache._clear_meta_cache()
+
+
+def test_voiced_hashes_load_from_sidecar_without_blocking_quest_voice_lookup(tmp_path, monkeypatch):
+    from dbBuild.build_compact_text_cache import build as build_compact_text
+    import compact_text_cache
+
+    compact_text_cache._clear_meta_cache()
+    db_file = tmp_path / "data.db"
+    setup_conn = sqlite3.connect(db_file)
+    _create_full_schema(setup_conn)
+    _seed_sample_data(setup_conn)
+    setup_conn.commit()
+    setup_conn.close()
+    sidecar = tmp_path / "compact_text_cache.db"
+    build_compact_text(db_file, sidecar)
+
+    def load():
+        connection = sqlite3.connect(db_file, check_same_thread=False)
+        try:
+            helper, _common = _bind_helper_to_connection(monkeypatch, connection)
+            monkeypatch.setattr(helper, "_VOICED_HASH_CACHE", {"key": None, "hashes": None})
+            log: list[str] = []
+            connection.set_trace_callback(log.append)
+
+            # Startup holds this lock while it loads the set; the lookup must not need it.
+            paths: list[dict] = []
+            with helper._VOICED_HASH_CACHE_LOCK:
+                worker = threading.Thread(
+                    target=lambda: paths.append(
+                        helper.selectVoicePathsFromTextHashesBatch([100, 101, 102, 103])
+                    ),
+                    daemon=True,
+                )
+                worker.start()
+                worker.join(5)
+                blocked = worker.is_alive()
+            worker.join()
+            assert not blocked
+            log.clear()
+            hashes = helper._get_voiced_text_hash_set()
+            assert hashes and set(paths[0]) <= hashes
+            assert helper.selectVoicePathsFromTextHashesBatch([100, 101, 102, 103]) == paths[0]
+            return hashes, paths[0], any("JOIN voice v" in statement for statement in log)
+        finally:
+            connection.close()
+
+    try:
+        hashes, paths, used_join = load()
+        assert paths
+        assert not used_join
+
+        sidecar.unlink()
+        compact_text_cache._clear_meta_cache()
+        assert load() == (hashes, paths, True)
     finally:
         compact_text_cache._clear_meta_cache()

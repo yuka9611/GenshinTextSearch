@@ -2200,6 +2200,40 @@ def _get_connection_db_cache_key(connection: sqlite3.Connection | None) -> tuple
         return None
 
 
+def _peek_voiced_text_hash_set() -> frozenset[int] | None:
+    """Return the voiced hashes only when they are already loaded; never wait for them."""
+    key = _get_connection_db_cache_key(_unwrap_sqlite_connection(conn))
+    if key is None or _VOICED_HASH_CACHE.get("key") != key:
+        return None
+    return _VOICED_HASH_CACHE.get("hashes")  # type: ignore[return-value]
+
+
+def _read_voiced_dialogue_hashes(raw_conn: sqlite3.Connection) -> set[int]:
+    """Read the sidecar when it can answer: the join costs many random reads on a cold disk."""
+    if config.getEnableTextMapFts():
+        table = compact_text_cache.resolve_dialogue_line_table(raw_conn)
+        if table is not None:
+            try:
+                with closing(raw_conn.cursor()) as cursor:
+                    return {
+                        row[0]
+                        for row in cursor.execute(f"SELECT hash FROM {table} WHERE voicePath <> ''")
+                    }
+            except sqlite3.Error as exc:
+                if "interrupted" in str(exc).lower():
+                    raise
+                compact_text_cache.detach_compact_text(raw_conn)
+    with closing(raw_conn.cursor()) as cursor:
+        return {
+            int(row[0])
+            for row in cursor.execute(
+                "SELECT d.textHash FROM dialogue d "
+                "JOIN voice v ON v.dialogueId = d.dialogueId "
+                "WHERE d.textHash IS NOT NULL"
+            )
+        }
+
+
 def _get_voiced_text_hash_set(connection: sqlite3.Connection | None = None) -> frozenset[int] | None:
     raw_conn = _unwrap_sqlite_connection(connection if connection is not None else conn)
     key = _get_connection_db_cache_key(raw_conn)
@@ -2233,14 +2267,8 @@ def _get_voiced_text_hash_set(connection: sqlite3.Connection | None = None) -> f
         if latest_key != key:
             return None
         try:
-            hashes: set[int] = set()
+            hashes = _read_voiced_dialogue_hashes(raw_conn)
             with closing(raw_conn.cursor()) as cursor:
-                for (text_hash,) in cursor.execute(
-                    "SELECT d.textHash FROM dialogue d "
-                    "JOIN voice v ON v.dialogueId = d.dialogueId "
-                    "WHERE d.textHash IS NOT NULL"
-                ):
-                    hashes.add(int(text_hash))
                 for (text_hash,) in cursor.execute(
                     f"SELECT f.voiceFileTextTextMapHash FROM fetters f "
                     f"JOIN {_FETTER_VOICE_TABLE} fv ON fv.avatarId = f.avatarId AND fv.voiceFile = f.voiceFile "
@@ -4220,7 +4248,8 @@ def selectVoicePathsFromTextHashesBatch(text_hashes: list[int]) -> dict[int, lis
     if not normalized_ids:
         return {}
 
-    voiced_set = _get_voiced_text_hash_set()
+    # The set only saves lookups here, so do not wait while startup is still loading it.
+    voiced_set = _peek_voiced_text_hash_set()
     if voiced_set is not None:
         normalized_ids = [h for h in normalized_ids if h in voiced_set]
         if not normalized_ids:
