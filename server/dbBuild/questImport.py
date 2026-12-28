@@ -482,20 +482,15 @@ def _filter_quest_talk_rows_by_available_dialogues(cursor, talk_rows):
         if not available_scopes:
             continue
 
-        resolved_coop_quest_id: int | None = None
-        if coop_quest_id in available_scopes:
-            resolved_coop_quest_id = coop_quest_id
-        elif coop_quest_id > 0 and len(available_scopes) == 1:
-            resolved_coop_quest_id = next(iter(available_scopes))
-
-        if resolved_coop_quest_id is None:
+        # Hangouts reuse talk ids, so the same id in another scope is another talk.
+        if coop_quest_id not in available_scopes:
             continue
 
-        key = (talk_id, resolved_coop_quest_id)
+        key = (talk_id, coop_quest_id)
         if key in seen_pairs:
             continue
         seen_pairs.add(key)
-        filtered_rows.append((talk_id, step_hash, resolved_coop_quest_id))
+        filtered_rows.append((talk_id, step_hash, coop_quest_id))
 
     filtered_rows.sort(key=lambda item: (item[2], item[0]))
     return filtered_rows
@@ -1963,7 +1958,6 @@ def importHangout(
     cursor=None,
     missing_title_collector: list[str] | None = None,
     no_talk_collector: list[str] | None = None,
-    missing_coop_collector: list[str] | None = None,
 ) -> tuple[int | None, bool]:
     own_cursor = cursor is None
     if own_cursor:
@@ -1977,7 +1971,6 @@ def importHangout(
     payload = _get_quest_source_resolver().build_hangout_payload(
         quest_id,
         existing_quest_row=existing_quest_row,
-        missing_coop_collector=missing_coop_collector,
     )
     if payload is None:
         if own_cursor:
@@ -2037,7 +2030,9 @@ def importHangout(
             ((quest_id, talk_id, step_hash, coop_quest_id) for talk_id, step_hash, coop_quest_id in new_talk_rows),
         )
 
-    _upsert_quest_text_signature(cursor, quest_id, title_text_map_hash, new_signature)
+    if not is_real_existing_quest:
+        # The import of the quest's own file keeps this signature; it covers ordinary talks only.
+        _upsert_quest_text_signature(cursor, quest_id, title_text_map_hash, new_signature)
 
     if own_cursor:
         cursor.close()
@@ -2051,7 +2046,6 @@ def importHangoutForDiff(
     cursor=None,
     missing_title_collector: list[str] | None = None,
     no_talk_collector: list[str] | None = None,
-    missing_coop_collector: list[str] | None = None,
 ) -> tuple[int | None, bool]:
     own_cursor = cursor is None
     if own_cursor:
@@ -2067,7 +2061,6 @@ def importHangoutForDiff(
     payload = _get_quest_source_resolver().build_hangout_payload(
         quest_id,
         existing_quest_row=existing_quest_row,
-        missing_coop_collector=missing_coop_collector,
     )
     if payload is None:
         if own_cursor:
@@ -2163,11 +2156,42 @@ def importHangoutForDiff(
             ((quest_id, talk_id, step_hash, coop_quest_id) for talk_id, step_hash, coop_quest_id in new_talk_rows),
         )
 
-    _upsert_quest_text_signature(cursor, quest_id, title_text_map_hash, new_signature)
+    if not is_real_existing_quest:
+        # The import of the quest's own file keeps this signature; it covers ordinary talks only.
+        _upsert_quest_text_signature(cursor, quest_id, title_text_map_hash, new_signature)
 
     if own_cursor:
         cursor.close()
     return quest_id, is_new_quest
+
+
+def _delete_stale_hangout_rows(cursor, imported_quest_ids: set[int], *, keep_other_links: bool) -> set[int]:
+    """Drop hangout data that the current chapter files no longer support.
+
+    Returns the remaining quests that lost hangout talks. ``keep_other_links``
+    leaves those talks alone when the chapter files could not all be read.
+    """
+    placeholders = ",".join("?" for _ in imported_quest_ids)
+    delete_target_sql = (
+        "SELECT questId FROM quest WHERE source_type = ? AND source_code_raw = ? "
+        f"AND questId NOT IN ({placeholders})"
+    )
+    delete_params = (SOURCE_TYPE_HANGOUT, SOURCE_TYPE_HANGOUT, *imported_quest_ids)
+    for table in ("questTalk", "quest_text_signature", "quest_hash_map", "quest"):
+        cursor.execute(f"DELETE FROM {table} WHERE questId IN ({delete_target_sql})", delete_params)
+    if keep_other_links:
+        return set()
+    cleared_quest_ids = {
+        int(row[0])
+        for row in cursor.execute(
+            "SELECT DISTINCT questId FROM questTalk "
+            f"WHERE coalesce(coopQuestId, 0) > 0 AND questId NOT IN ({placeholders})",
+            tuple(imported_quest_ids),
+        )
+    }
+    for quest_id in cleared_quest_ids:
+        _delete_quest_talk_rows(cursor, quest_id, scope=QUEST_TALK_SCOPE_COOP)
+    return cleared_quest_ids
 
 
 def importAllHangouts(
@@ -2183,7 +2207,8 @@ def importAllHangouts(
     new_quest_ids: set[int] = set()
     missing_title_rows: list[str] = []
     no_talk_rows: list[str] = []
-    missing_coop_rows: list[str] = []
+    missing_coop_rows = [str(coop_id) for coop_id in _get_quest_source_resolver().load_unresolved_main_coop_ids()]
+    cleared_quest_ids: set[int] = set()
 
     try:
         with LightweightProgress(len(quest_ids), desc="Hangout rows", unit="rows") as pbar:
@@ -2193,7 +2218,6 @@ def importAllHangouts(
                     cursor=cursor,
                     missing_title_collector=missing_title_rows,
                     no_talk_collector=no_talk_rows,
-                    missing_coop_collector=missing_coop_rows,
                 )
                 if imported_quest_id is not None:
                     imported_quest_ids.add(imported_quest_id)
@@ -2202,42 +2226,16 @@ def importAllHangouts(
                 pbar.update()
 
         if sync_delete:
-            if imported_quest_ids:
-                placeholders = ",".join(["?"] * len(imported_quest_ids))
-                delete_target_sql = (
-                    "SELECT questId FROM quest WHERE source_type = ? AND source_code_raw = ? "
-                    f"AND questId NOT IN ({placeholders})"
-                )
-                delete_params = (SOURCE_TYPE_HANGOUT, SOURCE_TYPE_HANGOUT, *tuple(imported_quest_ids))
-                cursor.execute(f"DELETE FROM questTalk WHERE questId IN ({delete_target_sql})", delete_params)
-                cursor.execute(f"DELETE FROM quest_text_signature WHERE questId IN ({delete_target_sql})", delete_params)
-                cursor.execute(f"DELETE FROM quest_hash_map WHERE questId IN ({delete_target_sql})", delete_params)
-                cursor.execute(f"DELETE FROM quest WHERE questId IN ({delete_target_sql})", delete_params)
-            else:
-                cursor.execute(
-                    "DELETE FROM questTalk WHERE questId IN "
-                    "(SELECT questId FROM quest WHERE source_type = ? AND source_code_raw = ?)",
-                    (SOURCE_TYPE_HANGOUT, SOURCE_TYPE_HANGOUT),
-                )
-                cursor.execute(
-                    "DELETE FROM quest_text_signature WHERE questId IN "
-                    "(SELECT questId FROM quest WHERE source_type = ? AND source_code_raw = ?)",
-                    (SOURCE_TYPE_HANGOUT, SOURCE_TYPE_HANGOUT),
-                )
-                cursor.execute(
-                    "DELETE FROM quest_hash_map WHERE questId IN "
-                    "(SELECT questId FROM quest WHERE source_type = ? AND source_code_raw = ?)",
-                    (SOURCE_TYPE_HANGOUT, SOURCE_TYPE_HANGOUT),
-                )
-                cursor.execute(
-                    "DELETE FROM quest WHERE source_type = ? AND source_code_raw = ?",
-                    (SOURCE_TYPE_HANGOUT, SOURCE_TYPE_HANGOUT),
-                )
+            cleared_quest_ids = _delete_stale_hangout_rows(
+                cursor,
+                imported_quest_ids,
+                keep_other_links=bool(missing_coop_rows) or not imported_quest_ids,
+            )
 
         if imported_quest_ids:
             refreshed_hash_map_quests = _refresh_quest_hash_map_for_quest_ids(
                 cursor,
-                imported_quest_ids,
+                imported_quest_ids | cleared_quest_ids,
                 batch_size=batch_size,
             )
         else:
@@ -2280,7 +2278,8 @@ def importAllHangoutsForDiff(
     new_quest_ids: set[int] = set()
     missing_title_rows: list[str] = []
     no_talk_rows: list[str] = []
-    missing_coop_rows: list[str] = []
+    missing_coop_rows = [str(coop_id) for coop_id in _get_quest_source_resolver().load_unresolved_main_coop_ids()]
+    cleared_quest_ids: set[int] = set()
 
     try:
         with LightweightProgress(len(quest_ids), desc="Hangout rows", unit="rows") as pbar:
@@ -2291,7 +2290,6 @@ def importAllHangoutsForDiff(
                     cursor=cursor,
                     missing_title_collector=missing_title_rows,
                     no_talk_collector=no_talk_rows,
-                    missing_coop_collector=missing_coop_rows,
                 )
                 if imported_quest_id is not None:
                     imported_quest_ids.add(imported_quest_id)
@@ -2300,47 +2298,21 @@ def importAllHangoutsForDiff(
                 pbar.update()
 
         if sync_delete:
-            if imported_quest_ids:
-                placeholders = ",".join(["?"] * len(imported_quest_ids))
-                delete_target_sql = (
-                    "SELECT questId FROM quest WHERE source_type = ? AND source_code_raw = ? "
-                    f"AND questId NOT IN ({placeholders})"
-                )
-                delete_params = (SOURCE_TYPE_HANGOUT, SOURCE_TYPE_HANGOUT, *tuple(imported_quest_ids))
-                cursor.execute(f"DELETE FROM questTalk WHERE questId IN ({delete_target_sql})", delete_params)
-                cursor.execute(f"DELETE FROM quest_text_signature WHERE questId IN ({delete_target_sql})", delete_params)
-                cursor.execute(f"DELETE FROM quest_hash_map WHERE questId IN ({delete_target_sql})", delete_params)
-                cursor.execute(f"DELETE FROM quest WHERE questId IN ({delete_target_sql})", delete_params)
-            else:
-                cursor.execute(
-                    "DELETE FROM questTalk WHERE questId IN "
-                    "(SELECT questId FROM quest WHERE source_type = ? AND source_code_raw = ?)",
-                    (SOURCE_TYPE_HANGOUT, SOURCE_TYPE_HANGOUT),
-                )
-                cursor.execute(
-                    "DELETE FROM quest_text_signature WHERE questId IN "
-                    "(SELECT questId FROM quest WHERE source_type = ? AND source_code_raw = ?)",
-                    (SOURCE_TYPE_HANGOUT, SOURCE_TYPE_HANGOUT),
-                )
-                cursor.execute(
-                    "DELETE FROM quest_hash_map WHERE questId IN "
-                    "(SELECT questId FROM quest WHERE source_type = ? AND source_code_raw = ?)",
-                    (SOURCE_TYPE_HANGOUT, SOURCE_TYPE_HANGOUT),
-                )
-                cursor.execute(
-                    "DELETE FROM quest WHERE source_type = ? AND source_code_raw = ?",
-                    (SOURCE_TYPE_HANGOUT, SOURCE_TYPE_HANGOUT),
-                )
+            cleared_quest_ids = _delete_stale_hangout_rows(
+                cursor,
+                imported_quest_ids,
+                keep_other_links=bool(missing_coop_rows) or not imported_quest_ids,
+            )
 
         if imported_quest_ids:
             refreshed_hash_map_quests = _refresh_quest_hash_map_for_quest_ids(
                 cursor,
-                imported_quest_ids,
+                imported_quest_ids | cleared_quest_ids,
                 batch_size=batch_size,
             )
             _backfill_quest_created_version_from_textmap(
                 cursor,
-                quest_ids=imported_quest_ids,
+                quest_ids=imported_quest_ids | cleared_quest_ids,
                 overwrite_existing=False,
                 authoritative=True,
             )

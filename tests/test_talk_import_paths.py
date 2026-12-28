@@ -806,7 +806,7 @@ def test_import_talk_supports_7_0_schema(monkeypatch, tmp_path):
     ]
 
 
-def test_filter_quest_talk_rows_uses_link_table_for_collision_scope_fix_and_drop(monkeypatch):
+def test_filter_quest_talk_rows_drops_talks_that_only_exist_in_another_scope(monkeypatch):
     connection = sqlite3.connect(":memory:")
     _create_dialogue_tables(connection)
     cursor = connection.cursor()
@@ -838,7 +838,6 @@ def test_filter_quest_talk_rows_uses_link_table_for_collision_scope_fix_and_drop
     assert filtered == [
         (100002, None, 0),
         (10000201, None, 0),
-        (232, None, 1905003),
     ]
 
 
@@ -1387,3 +1386,77 @@ def test_import_anecdote_mapping_miss_does_not_duplicate_no_talk(monkeypatch, tm
     assert no_talk_rows == []
     assert mapping_miss_rows == ["107501:510750101"]
     assert connection.execute("SELECT questId, talkId FROM questTalk").fetchall() == []
+
+
+def _hangout_import_db(monkeypatch, tmp_path):
+    """A database written by the old import, which hung chapter 101401 under quest 1014."""
+    connection = sqlite3.connect(":memory:")
+    _create_dialogue_tables(connection)
+    _create_quest_tables(connection)
+    connection.executemany(
+        "INSERT INTO quest(questId, titleTextMapHash, chapterId, source_type, source_code_raw) VALUES (?,?,?,?,?)",
+        [(1014, 11, 1102, "AQ", "AQ"), (1034, None, None, "HANGOUT", "HANGOUT"), (19004, 12, 1900, "HANGOUT", "LQ")],
+    )
+    connection.executemany(
+        "INSERT INTO questTalk(questId, talkId, coopQuestId) VALUES (?,?,?)",
+        [(1014, 101401, 0), (1014, 165, 1900401), (1034, 165, 1903401), (19004, 1900499, 0)],
+    )
+    connection.executemany(
+        "INSERT INTO talk_dialogue_link(talkId, coopQuestId, dialogueId) VALUES (?,?,?)",
+        [(101401, 0, 1), (165, 1900401, 2), (1900499, 0, 3)],
+    )
+    coop_dir = tmp_path / "BinOutput" / "Coop"
+    talk_dir = tmp_path / "BinOutput" / "Talk" / "Coop"
+    coop_dir.mkdir(parents=True)
+    talk_dir.mkdir(parents=True)
+    (coop_dir / "Coop101401.json").write_text(json.dumps({"IOGFIGKAIEF": {"1900401": {"id": 1900401}}}), encoding="utf-8")
+    (talk_dir / "1900401_165.json").write_text(json.dumps({"talkId": 165, "type": "COOP", "dialogList": [
+        {"id": 2, "talkContentTextMapHash": 21, "talkRole": {"type": "TALK_ROLE_NPC", "id": "1"}},
+    ]}), encoding="utf-8")
+
+    refreshed = []
+    monkeypatch.setattr(questImport, "DATA_PATH", str(tmp_path))
+    monkeypatch.setattr(questImport, "conn", connection)
+    monkeypatch.setattr(questImport, "_build_quest_dialogue_signature", lambda *_args, **_kwargs: "coop")
+    monkeypatch.setattr(
+        questImport,
+        "_refresh_quest_hash_map_for_quest_ids",
+        lambda _cursor, quest_ids, **_kwargs: refreshed.append(set(quest_ids)),
+    )
+    questImport._set_talk_dialogue_link_presence(None)
+    questImport._reset_quest_source_caches()
+    return connection, coop_dir, refreshed
+
+
+def _quest_talk_rows(connection):
+    return connection.execute(
+        "SELECT questId, talkId, coopQuestId FROM questTalk ORDER BY questId, coopQuestId"
+    ).fetchall()
+
+
+def test_hangout_import_moves_talks_from_the_wrong_quest(monkeypatch, tmp_path):
+    connection, _coop_dir, refreshed = _hangout_import_db(monkeypatch, tmp_path)
+
+    stats = questImport.importAllHangouts(sync_delete=True)
+
+    assert stats["imported_quest_count"] == 1
+    assert stats["missing_coop_count"] == 0
+    assert _quest_talk_rows(connection) == [(1014, 101401, 0), (19004, 1900499, 0), (19004, 165, 1900401)]
+    assert connection.execute("SELECT questId, source_type, source_code_raw FROM quest ORDER BY questId").fetchall() == [
+        (1014, "AQ", "AQ"),
+        (19004, "HANGOUT", "LQ"),
+    ]
+    # Both the quest that gained the talk and the one that lost it need a new hash map.
+    assert refreshed == [{1014, 19004}]
+    # The signature covers ordinary talks and belongs to the quest file import.
+    assert connection.execute("SELECT count(*) FROM quest_text_signature WHERE questId=19004").fetchone() == (0,)
+
+
+def test_hangout_import_keeps_links_while_a_chapter_file_is_unreadable(monkeypatch, tmp_path):
+    connection, coop_dir, _refreshed = _hangout_import_db(monkeypatch, tmp_path)
+    (coop_dir / "Coop103401.json").write_text(json.dumps({"RENAMED": {}}), encoding="utf-8")
+
+    stats = questImport.importAllHangouts(sync_delete=True)
+
+    assert stats["missing_coop_count"] == 1
+    assert (1014, 165, 1900401) in _quest_talk_rows(connection)

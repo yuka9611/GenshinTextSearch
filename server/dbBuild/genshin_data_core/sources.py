@@ -64,7 +64,7 @@ def normalize_source_code_raw(value: Any) -> str:
     return normalized if normalized in BASE_QUEST_SOURCE_TYPES else SOURCE_TYPE_UNKNOWN
 
 
-def extract_main_coop_ids(rows: Any, quest_id: Optional[int] = None) -> list[int]:
+def extract_main_coop_ids(rows: Any) -> list[int]:
     result: list[int] = []
     seen: set[int] = set()
     if not isinstance(rows, list):
@@ -76,8 +76,6 @@ def extract_main_coop_ids(rows: Any, quest_id: Optional[int] = None) -> list[int
         if not isinstance(raw_id, int) or raw_id <= 0:
             raw_id = row.get("JLJFKNHFLJP")
         if not isinstance(raw_id, int) or raw_id <= 0:
-            continue
-        if quest_id is not None and raw_id // 100 != quest_id:
             continue
         if raw_id not in seen:
             seen.add(raw_id)
@@ -190,6 +188,8 @@ class QuestSourceResolver:
     def clear(self) -> None:
         self._quest_source_raw_by_id: Optional[dict[int, str]] = None
         self._main_coop_ids_by_quest_id: Optional[dict[int, list[int]]] = None
+        self._coop_quest_ids_by_quest_id: dict[int, list[int]] = {}
+        self._unresolved_main_coop_ids: list[int] = []
         self._hangout_quest_ids: Optional[set[int]] = None
         self._storyboard_talk_excel_by_quest_id: Optional[dict[int, list[int]]] = None
         self._storyboard_file_by_talk_id: Optional[dict[int, str]] = None
@@ -232,23 +232,46 @@ class QuestSourceResolver:
             return None
 
     def load_main_coop_ids_by_quest_id(self) -> dict[int, list[int]]:
+        """Map each hangout quest to the hangout chapters whose file lists it.
+
+        A chapter id (101401) is an avatar number plus an act number, so it says
+        nothing about the quest. The quest comes from the coop quests inside the
+        chapter file: coop quest 1900401 belongs to quest 19004.
+        """
         if self._main_coop_ids_by_quest_id is not None:
             return self._main_coop_ids_by_quest_id
-        result: dict[int, list[int]] = {}
-        for raw_id in extract_main_coop_ids(self.access.get_main_coop_excel_config_data() or []):
-            result.setdefault(raw_id // 100, []).append(raw_id)
+        main_coop_ids = set(extract_main_coop_ids(self.access.get_main_coop_excel_config_data() or []))
         folder = self.access.get_existing_dir("BinOutput/Coop")
         if folder:
             for file_name in os.listdir(folder):
                 match = re.match(r"^Coop(\d+)\.json$", file_name)
-                if not match:
-                    continue
-                raw_id = int(match.group(1))
-                bucket = result.setdefault(raw_id // 100, [])
-                if raw_id not in bucket:
-                    bucket.append(raw_id)
+                if match:
+                    main_coop_ids.add(int(match.group(1)))
+        result: dict[int, list[int]] = {}
+        coop_quest_ids_by_quest_id: dict[int, list[int]] = {}
+        unresolved: list[int] = []
+        for main_coop_id in sorted(main_coop_ids):
+            coop_quest_ids = extract_hangout_coop_quest_ids(self.access.get_coop_output(main_coop_id))
+            if not coop_quest_ids:
+                unresolved.append(main_coop_id)
+                continue
+            for coop_quest_id in coop_quest_ids:
+                quest_id = coop_quest_id // 100
+                chapters = result.setdefault(quest_id, [])
+                if main_coop_id not in chapters:
+                    chapters.append(main_coop_id)
+                quest_coop_ids = coop_quest_ids_by_quest_id.setdefault(quest_id, [])
+                if coop_quest_id not in quest_coop_ids:
+                    quest_coop_ids.append(coop_quest_id)
+        self._coop_quest_ids_by_quest_id = coop_quest_ids_by_quest_id
+        self._unresolved_main_coop_ids = unresolved
         self._main_coop_ids_by_quest_id = result
         return result
+
+    def load_unresolved_main_coop_ids(self) -> list[int]:
+        """List the hangout chapters whose file is missing or names no coop quest."""
+        self.load_main_coop_ids_by_quest_id()
+        return self._unresolved_main_coop_ids
 
     def load_hangout_quest_ids(self) -> set[int]:
         if self._hangout_quest_ids is None:
@@ -383,15 +406,11 @@ class QuestSourceResolver:
                 return title, desc
         return None, None
 
-    def collect_hangout_talk_refs(self, main_coop_id: int, *, missing_coop_collector: Optional[list[str]] = None) -> list[TalkRef]:
-        coop_obj = self.access.get_coop_output(main_coop_id)
-        if not isinstance(coop_obj, dict):
-            if missing_coop_collector is not None:
-                missing_coop_collector.append(str(main_coop_id))
-            return []
+    def collect_hangout_talk_refs(self, quest_id: int) -> list[TalkRef]:
+        self.load_main_coop_ids_by_quest_id()
         result: list[TalkRef] = []
         seen: set[tuple[int, int]] = set()
-        for coop_quest_id in extract_hangout_coop_quest_ids(coop_obj):
+        for coop_quest_id in self._coop_quest_ids_by_quest_id.get(quest_id, []):
             for path in self.access.glob_paths(f"BinOutput/Talk/Coop/{coop_quest_id}_*.json"):
                 file_stem = os.path.splitext(os.path.basename(path))[0]
                 talk_obj = self.access.get_talk_coop_output(file_stem)
@@ -407,19 +426,15 @@ class QuestSourceResolver:
         quest_id: int,
         *,
         existing_quest_row: Any = None,
-        missing_coop_collector: Optional[list[str]] = None,
         title_text_map_hash: Optional[int] = None,
         desc_text_map_hash: Optional[int] = None,
         chapter_id: Optional[int] = None,
         source_code_raw: str = SOURCE_TYPE_UNKNOWN,
     ) -> Optional[dict[str, Any]]:
-        main_coop_ids = self.load_main_coop_ids_by_quest_id().get(quest_id)
-        if not main_coop_ids:
+        if quest_id not in self.load_main_coop_ids_by_quest_id():
             return None
         codex_title, codex_desc = self.load_hangout_codex_hashes(quest_id)
-        refs: list[TalkRef] = []
-        for main_coop_id in main_coop_ids:
-            refs.extend(self.collect_hangout_talk_refs(main_coop_id, missing_coop_collector=missing_coop_collector))
+        refs = self.collect_hangout_talk_refs(quest_id)
         is_real_existing = bool(existing_quest_row and (existing_quest_row[3] is not None or existing_quest_row[5] in BASE_QUEST_SOURCE_TYPES))
         if is_real_existing:
             title_text_map_hash = existing_quest_row[0] if existing_quest_row[0] not in (0, None) else codex_title

@@ -2,7 +2,6 @@ import gc
 import json
 import os
 import logging
-import re
 import subprocess
 import sys
 import time
@@ -46,9 +45,7 @@ from quest_version_provenance import (
 )
 from genshin_data_core.sources import (
     SOURCE_TYPE_ANECDOTE,
-    SOURCE_TYPE_HANGOUT,
     extract_anecdote_core_fields,
-    extract_main_coop_ids,
     extract_storyboard_group_talk_ids,
 )
 from genshin_data_core.quest import extract_quest_row as _extract_quest_row
@@ -290,7 +287,6 @@ TEXTMAP_ONLY_PATHS = ["TextMap"]
 READABLE_ONLY_PATHS = ["Readable"]
 SUBTITLE_ONLY_PATHS = ["Subtitle"]
 ANECDOTE_CONFIG_PATH = "ExcelBinOutput/AnecdoteExcelConfigData.json"
-MAIN_COOP_CONFIG_PATH = "ExcelBinOutput/MainCoopExcelConfigData.json"
 TEXTMAP_SIMILARITY_ENABLED_BASES = {
     "TextMapCHS.json",
     "TextMapJP.json",
@@ -2022,24 +2018,6 @@ def _load_anecdote_history_payload(repo_path: str, commit_sha: str, anecdote_id:
         "talk_ids": talk_ids,
     }
 
-def _load_hangout_history_payload(repo_path: str, commit_sha: str, quest_id: int) -> dict | None:
-    rows = _git_show_json(repo_path, commit_sha, MAIN_COOP_CONFIG_PATH)
-    main_coop_ids = extract_main_coop_ids(rows, quest_id)
-    if not main_coop_ids:
-        return None
-    existing_main_coop_ids: list[int] = []
-    for main_coop_id in main_coop_ids:
-        coop_obj = _git_show_json(repo_path, commit_sha, f"BinOutput/Coop/Coop{main_coop_id}.json")
-        if isinstance(coop_obj, dict):
-            existing_main_coop_ids.append(main_coop_id)
-    if not existing_main_coop_ids:
-        return None
-    return {
-        "quest_id": quest_id,
-        "main_coop_ids": existing_main_coop_ids,
-    }
-
-
 def _get_quest_source_type(cursor, quest_id: int) -> str | None:
     row = cursor.execute("SELECT source_type FROM quest WHERE questId = ?", (quest_id,)).fetchone()
     if not row or row[0] is None:
@@ -2047,25 +2025,11 @@ def _get_quest_source_type(cursor, quest_id: int) -> str | None:
     return str(row[0]).strip().upper() or None
 
 
-def _get_quest_source_fields(cursor, quest_id: int) -> tuple[str | None, str | None]:
-    row = cursor.execute(
-        "SELECT source_type, source_code_raw FROM quest WHERE questId = ?",
-        (quest_id,),
-    ).fetchone()
-    if not row:
-        return None, None
-    source_type = str(row[0]).strip().upper() if row[0] is not None else None
-    source_code_raw = str(row[1]).strip().upper() if row[1] is not None else None
-    return source_type or None, source_code_raw or None
-
-
 def _build_quest_history_include_paths(repo_path: str) -> list[str]:
     include_paths = [
         "BinOutput/Quest",
         ANECDOTE_CONFIG_PATH,
-        MAIN_COOP_CONFIG_PATH,
         "ExcelBinOutput/CoopExcelConfigData.json",
-        "BinOutput/Coop",
         "BinOutput/Talk/Coop",
         "BinOutput/Talk/StoryboardGroup",
     ]
@@ -2090,24 +2054,6 @@ def _find_anecdote_first_commit(repo_path: str, anecdote_id: int) -> str | None:
         if not commit_sha:
             continue
         payload = _load_anecdote_history_payload(repo_path, commit_sha, anecdote_id)
-        if payload is not None:
-            return commit_sha
-    return None
-
-
-def _find_hangout_first_commit(repo_path: str, quest_id: int) -> str | None:
-    out = _run_git(
-        repo_path,
-        ["log", "--reverse", "--format=%H", "--", MAIN_COOP_CONFIG_PATH, "BinOutput/Coop"],
-        check=False,
-    )
-    if not out:
-        return None
-    for commit_sha in out.splitlines():
-        commit_sha = commit_sha.strip()
-        if not commit_sha:
-            continue
-        payload = _load_hangout_history_payload(repo_path, commit_sha, quest_id)
         if payload is not None:
             return commit_sha
     return None
@@ -2335,39 +2281,6 @@ def _backfill_quest_version_by_commit_entry(
             if created_updated or git_updated:
                 updated_total += 1
         return updated_total
-
-    if rel_path == MAIN_COOP_CONFIG_PATH:
-        rows = _git_show_json(repo_path, commit_sha, rel_path)
-        if not isinstance(rows, list):
-            return 0
-        updated_total = 0
-        seen_quest_ids: set[int] = set()
-        for raw_id in extract_main_coop_ids(rows):
-            quest_id = raw_id // 100
-            if quest_id in seen_quest_ids:
-                continue
-            seen_quest_ids.add(quest_id)
-            if target_quest_ids is not None and quest_id not in target_quest_ids:
-                continue
-            if _load_hangout_history_payload(repo_path, commit_sha, quest_id) is None:
-                continue
-            created_updated, git_updated = _update_quest_created_git_versions(cursor, quest_id, version_id)
-            if created_updated or git_updated:
-                updated_total += 1
-        return updated_total
-
-    if rel_path.startswith("BinOutput/Coop/Coop") and rel_path.endswith(".json"):
-        file_name = os.path.basename(rel_path)
-        match = re.match(r"^Coop(\d+)\.json$", file_name)
-        if not match:
-            return 0
-        quest_id = int(match.group(1)) // 100
-        if target_quest_ids is not None and quest_id not in target_quest_ids:
-            return 0
-        if _load_hangout_history_payload(repo_path, commit_sha, quest_id) is None:
-            return 0
-        created_updated, git_updated = _update_quest_created_git_versions(cursor, quest_id, version_id)
-        return 1 if (created_updated or git_updated) else 0
 
     if not (rel_path.startswith("BinOutput/Quest/") and rel_path.endswith(".json")):
         return 0
@@ -4481,11 +4394,9 @@ def validate_quest_versions(
                     _flush_fix_batch()
 
             def _resolve_quest_first_version_id(quest_id: int) -> int | None:
-                source_type, source_code_raw = _get_quest_source_fields(cursor, int(quest_id))
+                source_type = _get_quest_source_type(cursor, int(quest_id))
                 if source_type == SOURCE_TYPE_ANECDOTE:
                     first_commit = _find_anecdote_first_commit(repo_path, int(quest_id))
-                elif source_type == SOURCE_TYPE_HANGOUT and source_code_raw == SOURCE_TYPE_HANGOUT:
-                    first_commit = _find_hangout_first_commit(repo_path, int(quest_id))
                 else:
                     first_commit = None
                 if first_commit:
@@ -4495,8 +4406,6 @@ def validate_quest_versions(
                         _resolve_commit_title(repo_path, first_commit),
                     )
                     return version_id
-                if source_type == SOURCE_TYPE_HANGOUT and source_code_raw == SOURCE_TYPE_HANGOUT:
-                    return None
                 source_file_version = _resolve_quest_version_from_source_file(
                     cursor,
                     int(quest_id),

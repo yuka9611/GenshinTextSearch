@@ -323,7 +323,16 @@ def test_task_text_versions_align_without_overwriting_global_shared_hashes():
             "SELECT lang, created_version_id FROM textMap WHERE hash=1301 ORDER BY lang"
         ).fetchall()
 
+        # Quest 999 no longer exists.
+        cursor.execute(
+            f"INSERT INTO {QUEST_TEXT_VERSION_TABLE}(questId, hash, relation_types, alignment_status) "
+            "VALUES (999, 1, 'quest_title', 'aligned')"
+        )
+        cursor.execute("INSERT INTO quest_version(questId, lang, updated_version_id) VALUES (999, 1, 1)")
+
         first = refresh_quest_text_versions(cursor)
+        for table in (QUEST_TEXT_VERSION_TABLE, "quest_version"):
+            assert cursor.execute(f"SELECT count(*) FROM {table} WHERE questId=999").fetchone() == (0,), table
         second = refresh_quest_text_versions(cursor)
         after = connection.execute(
             "SELECT lang, created_version_id FROM textMap WHERE hash=1301 ORDER BY lang"

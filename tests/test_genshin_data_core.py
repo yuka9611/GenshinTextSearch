@@ -42,6 +42,41 @@ def test_legacy_hangout_range_is_gts_only(tmp_path):
     assert 19001 not in QuestSourceResolver(access, BWIKI_COMPAT).load_hangout_quest_ids()
 
 
+def _write_hangout_fixture(root):
+    """Chapter 101401 holds quest 19004; 1014 is an unrelated Archon quest."""
+    import json
+
+    def write(relative, value):
+        path = root / "BinOutput" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value), encoding="utf-8")
+
+    write("QuestBrief/1014.json", {"id": 1014, "type": "AQ"})
+    write("QuestBrief/19004.json", {"id": 19004, "type": "LQ"})
+    write("QuestBrief/19005.json", {"id": 19005, "type": "LQ"})
+    write("Coop/Coop101401.json", {"IOGFIGKAIEF": {
+        str(coop_id): {"id": coop_id} for coop_id in (1900401, 1900402, 1900501)
+    }})
+    for stem, talk_id in (("1900401_165", 165), ("1900402_168", 168), ("1900501_165", 165)):
+        write(f"Talk/Coop/{stem}.json", {"talkId": talk_id, "type": "COOP", "dialogList": [
+            {"id": int(stem.replace("_", "")), "talkContentTextMapHash": 1, "talkRole": {"type": "TALK_ROLE_NPC", "id": "1"}},
+        ]})
+
+
+def test_hangout_talks_belong_to_the_quest_of_their_coop_id(tmp_path):
+    _write_hangout_fixture(tmp_path)
+    (tmp_path / "BinOutput" / "Coop" / "Coop101402.json").write_text("{}", encoding="utf-8")
+    for profile in (GTS_COMPAT, BWIKI_COMPAT):
+        resolver = QuestSourceResolver(FilesystemGameDataAccess(str(tmp_path)), profile)
+        assert resolver.load_main_coop_ids_by_quest_id() == {19004: [101401], 19005: [101401]}
+        assert resolver.load_unresolved_main_coop_ids() == [101402]
+        assert resolver.resolve_quest_source_fields(1014) == ("AQ", "AQ")
+        assert resolver.resolve_quest_source_fields(19004) == ("HANGOUT", "LQ")
+        assert resolver.build_hangout_payload(1014) is None
+        assert resolver.build_hangout_payload(19004)["talk_rows"] == [(165, None, 1900401), (168, None, 1900402)]
+        assert resolver.build_hangout_payload(19005)["talk_rows"] == [(165, None, 1900501)]
+
+
 def test_7_1_quest_brief_source_type_uses_type_field(tmp_path):
     import json
 

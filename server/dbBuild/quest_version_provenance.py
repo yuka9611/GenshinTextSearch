@@ -253,6 +253,11 @@ def refresh_quest_text_versions(
     left untouched here, so shared hashes cannot contaminate other sources.
     """
     ensure_quest_version_provenance_schema(cursor)
+    if quest_ids is None:
+        # An import that drops a quest leaves its version rows behind.
+        for table in (QUEST_TEXT_VERSION_TABLE, "quest_version"):
+            if _table_exists(cursor, table):
+                cursor.execute(f"DELETE FROM {table} WHERE questId NOT IN (SELECT questId FROM quest)")
     target_table = _prepare_target_table(cursor, quest_ids)
     fragments = _association_sql(cursor, target_table)
     target_filter = "a.questId IN (SELECT questId FROM _quest_text_target)"
